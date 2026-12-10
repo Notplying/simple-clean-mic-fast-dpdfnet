@@ -24,7 +24,7 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-          save-always: true
+          cache-on-failure: true
 
       - name: Run tests
         working-directory: src-tauri

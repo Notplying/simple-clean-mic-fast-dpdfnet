@@ -633,6 +633,7 @@ impl SeqBtBackend {
             .custom("fast_dpdfnet_fixed_t")
             .and_then(|s| s.trim().parse::<usize>().ok())
             .filter(|&t| t > 0);
+        drop(meta);
         let chunk_t = fixed_t.unwrap_or(DEFAULT_DYNAMIC_CHUNK_T);
 
         let mut erb_st = [0.0f32; 32];
@@ -893,6 +894,7 @@ impl T1Backend {
             spec_n,
             "spec_norm_init",
         )?;
+        drop(meta);
 
         if erb_n + spec_n > state_size {
             return Err("ONNX state_size smaller than norm init sizes.".into());

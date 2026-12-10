@@ -21,7 +21,7 @@ from pathlib import Path
 HF_BASE = "https://huggingface.co/Ceva-IP/DPDFNet/resolve/main/onnx"
 
 UPSTREAM_FILES = {
-    "baseline": "baseline.onnx",
+    "baseline": "dpdfnet_baseline.onnx",
     "dpdfnet2": "dpdfnet2.onnx",
     "dpdfnet4": "dpdfnet4.onnx",
     "dpdfnet8": "dpdfnet8.onnx",

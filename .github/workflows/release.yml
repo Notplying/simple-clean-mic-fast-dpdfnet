@@ -40,9 +40,28 @@ jobs:
       # tauri-build checks that the bundled resources exist, even for tests
       - run: node scripts/fetch-vbcable.mjs
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Prepare bundled fast-dpdfnet models
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+          python -m pip install "git+https://github.com/suyash-singh101/fast-dpdfnet.git[convert]"
+          python scripts/prepare-fast-dpdfnet.py --model baseline --mode bt --chunk-frames 4 --quant qint8
+          python scripts/prepare-fast-dpdfnet.py --model dpdfnet2_48khz_hr --mode t1 --quant qint8
+
       - name: Run tests
         working-directory: src-tauri
-        run: cargo test --release
+        shell: pwsh
+        run: |
+          cargo test --release
+          $env:CLEAN_MIC_TEST_DPDFNET_MODEL = "models/dpdfnet_baseline_bt_t4_qint8.onnx"
+          cargo test --release fast_dpdfnet_real_model_denoises_noise -- --ignored
+          $env:CLEAN_MIC_TEST_DPDFNET_MODEL = "models/dpdfnet2_48khz_hr_t1_qint8.onnx"
+          cargo test --release fast_dpdfnet_real_model_denoises_noise -- --ignored
 
       - name: Configure updater signing
         id: signing
@@ -70,7 +89,7 @@ jobs:
           releaseBody: |
             ## Install
             1. Download **Clean.Mic_*_x64-setup.exe** below and run it.
-            2. The installer offers to install VB-CABLE if you don't have it (needed for Discord, OBS, games, etc.). Restart your PC afterwards.
+            2. The installer bundles optimized **Fast-DPDFNet** QInt8 models (`Baseline 16 kHz` & `DPDFNet-2 HR 48 kHz`) so AI noise cancellation works offline right away, and offers to install VB-CABLE if you don't have it (needed for Discord, OBS, games, etc.). Restart your PC after installing VB-CABLE.
             3. In Discord, OBS, games, etc. pick **CABLE Output** as your microphone.
 
             Already installed? Clean Mic updates itself, no need to download again.

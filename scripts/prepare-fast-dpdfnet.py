@@ -56,10 +56,13 @@ def main() -> int:
     parser.add_argument("--model", choices=sorted(UPSTREAM_FILES), default="baseline")
     parser.add_argument("--mode", choices=["all", "bt", "t1"], default="bt",
                         help="'bt' exports seq_bt_v1 (baseline only); 't1' exports drop-in T=1; 'all' exports both.")
+    parser.add_argument("--quant", choices=["all", "fp32", "qint8"], default="all",
+                        help="Which precision variants to export (default: all).")
     parser.add_argument("--chunk-frames", type=int, default=4,
                         help="Fixed chunk frames T for QInt8 seq_bt_v1 export (4 = 40 ms, 10 = 100 ms).")
     parser.add_argument("--output-dir", type=Path, default=repo_root / "src-tauri" / "models")
     parser.add_argument("--cache-dir", type=Path, default=Path.home() / ".cache" / "fast-dpdfnet")
+    parser.add_argument("--force", action="store_true", help="Re-export even if output .onnx already exists.")
     args = parser.parse_args()
 
     try:
@@ -80,10 +83,16 @@ def main() -> int:
     stem = "dpdfnet_baseline" if args.model == "baseline" else args.model
 
     if args.mode in ("all", "t1"):
-        p_fp32 = optimize_t1_onnx(src, out_dir / f"{stem}_t1_fp32.onnx", quantize_qint8=False)
-        print(f"[T=1 FP32]     {p_fp32} ({p_fp32.stat().st_size / 1_048_576:.2f} MB)")
-        p_q8 = optimize_t1_onnx(src, out_dir / f"{stem}_t1_qint8.onnx", quantize_qint8=True)
-        print(f"[T=1 PC-QInt8] {p_q8} ({p_q8.stat().st_size / 1_048_576:.2f} MB)")
+        if args.quant in ("all", "fp32"):
+            dst = out_dir / f"{stem}_t1_fp32.onnx"
+            if args.force or not dst.is_file():
+                optimize_t1_onnx(src, dst, quantize_qint8=False)
+            print(f"[T=1 FP32]     {dst} ({dst.stat().st_size / 1_048_576:.2f} MB)")
+        if args.quant in ("all", "qint8"):
+            dst = out_dir / f"{stem}_t1_qint8.onnx"
+            if args.force or not dst.is_file():
+                optimize_t1_onnx(src, dst, quantize_qint8=True)
+            print(f"[T=1 PC-QInt8] {dst} ({dst.stat().st_size / 1_048_576:.2f} MB)")
 
     if args.mode in ("all", "bt"):
         if args.model != "baseline":
@@ -93,16 +102,17 @@ def main() -> int:
                 file=sys.stderr,
             )
             return 1 if args.mode == "bt" else 0
-        p_bt_fp32 = export_batched_baseline(src, out_dir / f"{stem}_bt_fp32.onnx", pad8_simd=True)
-        print(f"[Seq-BT FP32]  {p_bt_fp32} ({p_bt_fp32.stat().st_size / 1_048_576:.2f} MB)")
-        t = args.chunk_frames
-        p_bt_q8 = export_batched_baseline(
-            src,
-            out_dir / f"{stem}_bt_t{t}_qint8.onnx",
-            pad8_simd=True,
-            fixed_t_qint8=t,
-        )
-        print(f"[Seq-BT QInt8] {p_bt_q8} ({p_bt_q8.stat().st_size / 1_048_576:.2f} MB)")
+        if args.quant in ("all", "fp32"):
+            dst = out_dir / f"{stem}_bt_fp32.onnx"
+            if args.force or not dst.is_file():
+                export_batched_baseline(src, dst, pad8_simd=True)
+            print(f"[Seq-BT FP32]  {dst} ({dst.stat().st_size / 1_048_576:.2f} MB)")
+        if args.quant in ("all", "qint8"):
+            t = args.chunk_frames
+            dst = out_dir / f"{stem}_bt_t{t}_qint8.onnx"
+            if args.force or not dst.is_file():
+                export_batched_baseline(src, dst, pad8_simd=True, fixed_t_qint8=t)
+            print(f"[Seq-BT QInt8] {dst} ({dst.stat().st_size / 1_048_576:.2f} MB)")
 
     print(f"\nReady! Models written to {out_dir}")
     return 0

@@ -16,8 +16,8 @@ Clean Mic includes a native Rust ONNX runtime for [`suyash-singh101/fast-dpdfnet
 
 1. Open the **Cleaning** tab.
 2. Under **Noise canceller**, choose **Fast-DPDFNet**.
-3. Pick a model from the **Model** dropdown and click **Download model** (if not already installed).
-4. Clean Mic downloads the ONNX model from Hugging Face (`Ceva-IP/DPDFNet`) into `%LOCALAPPDATA%\com.simplecleanmic.app\models\` and activates it immediately.
+3. **Baseline (16 kHz QInt8)** and **DPDFNet-2 HR (48 kHz QInt8)** are pre-bundled directly in the Windows installer and work offline immediately.
+4. To try additional presets (`DPDFNet-2`, `DPDFNet-4`), pick one from the **Model** dropdown and click **Download model** (saved to `%LOCALAPPDATA%\com.simplecleanmic.app\models\`).
 
 ### Built-in downloadable presets
 

@@ -2,11 +2,11 @@
   <img src="ui/logo.png" width="96" alt="Clean Mic logo" />
 </p>
 
-<h1 align="center">Clean Mic</h1>
+<h1 align="center">Clean Mic (Fast-DPDFNet Fork)</h1>
 
 <p align="center">
-  <b>Free, open-source AI noise cancellation for your microphone on Windows.</b><br />
-  Remove background noise, keyboard clicks and echo from your mic in Discord, OBS, Zoom, Teams and games.<br />
+  <b>A fork of <a href="https://github.com/AmirPhenomenal/simple-clean-mic">AmirPhenomenal/simple-clean-mic</a> adding <a href="https://github.com/suyash-singh101/fast-dpdfnet">fast-dpdfnet</a> AI noise cancellation.</b><br />
+  Free, open-source AI noise cancellation for your microphone on Windows — remove background noise, competing voices, keyboard clicks and echo in Discord, OBS, Zoom, Teams and games.<br />
   No account. No subscription. No special GPU. Runs 100% on your PC.
 </p>
 
@@ -29,6 +29,22 @@
 <p align="center">
   <img src="docs/images/hero.png" alt="Clean Mic app: noise removal, voice styles and equalizer" width="900" />
 </p>
+
+---
+
+## About this fork
+
+This repository is a fork of [AmirPhenomenal/simple-clean-mic](https://github.com/AmirPhenomenal/simple-clean-mic) that adds [`suyash-singh101/fast-dpdfnet`](https://github.com/suyash-singh101/fast-dpdfnet) ([Ceva-IP/DPDFNet](https://github.com/ceva-ip/DPDFNet)) as an optional AI noise cancellation engine alongside the upstream RNNoise engine.
+
+### What differs from upstream (`AmirPhenomenal/simple-clean-mic`)
+
+- **Selectable noise canceller (`RNNoise` vs. `Fast-DPDFNet`):** Upstream Clean Mic uses RNNoise only. This fork adds a **Noise canceller** selector in the **Cleaning** tab so you can switch between lightweight **RNNoise** and **Fast-DPDFNet** (which also removes competing background voices, street traffic, and horns).
+- **Native Rust ONNX runtime (`src-tauri/src/dpdfnet.rs`):** Runs both `fast-dpdfnet` `seq_bt_v1` chunked models (FP32 and QInt8) and drop-in `t1` ONNX models (8 / 16 / 48 kHz HR) natively in Rust using `ort`, `realfft` (Vorbis STFT/ISTFT), an anti-aliased Kaiser-windowed FIR resampler, and a denoised-energy VAD estimator.
+- **In-app model downloads & custom `.onnx` support:** Download pretrained `Ceva-IP/DPDFNet` presets (`baseline`, `dpdfnet2_48khz_hr`, `dpdfnet2`, `dpdfnet4`) with one click into `%LOCALAPPDATA%\com.simplecleanmic.app\models\`, point to any custom `.onnx` file in the UI (or via `CLEAN_MIC_DPDFNET_MODEL`), or drop `fast-dpdfnet` optimized models into the models folder (automatically preferred over raw checkpoints).
+- **Model optimization script (`scripts/prepare-fast-dpdfnet.py`):** Added `npm run prepare:dpdfnet` to download and export optimized `seq_bt_v1` / `t1` / `QInt8` ONNX models into `src-tauri/models/`.
+- **Fork releases & CI:** Release links, updater endpoints, and GitHub Actions workflows target this fork (`Notplying/simple-clean-mic-fast-dpdfnet`) and allow unsigned Windows NSIS release builds when `TAURI_SIGNING_PRIVATE_KEY` is not configured. (To enable signed in-app auto-updates for fork releases, replace `plugins.updater.pubkey` in `src-tauri/tauri.conf.json` with your own key and set `TAURI_SIGNING_PRIVATE_KEY` in GitHub Secrets.)
+
+See [docs/fast-dpdfnet.md](docs/fast-dpdfnet.md) for full details on presets, optimization, and architecture.
 
 ---
 

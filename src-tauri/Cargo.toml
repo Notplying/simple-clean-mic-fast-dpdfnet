@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "Free, open-source AI noise cancellation for your microphone on Windows"
 license = "MIT"
-repository = "https://github.com/AmirPhenomenal/simple-clean-mic"
+repository = "https://github.com/Notplying/simple-clean-mic-fast-dpdfnet"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -20,6 +20,10 @@ cpal = "0.15"
 ringbuf = "0.4"
 nnnoiseless = "0.5"
 sonora = "0.2.0"
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-native", "copy-dylibs", "api-31"] }
+realfft = "3.5"
+base64 = "0.22"
+reqwest = { version = "0.13", default-features = false, features = ["native-tls"] }
 
 [profile.dev.package."*"]
 opt-level = 3

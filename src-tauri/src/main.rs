@@ -1,9 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio;
+mod dpdfnet;
 mod dsp;
 
-use audio::{Devices, Engine};
+use audio::{DenoiserConfig, Devices, Engine};
+use serde::Serialize;
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -64,6 +67,89 @@ fn set_echo(engine: State<Engine>, enabled: bool) {
 #[tauri::command]
 fn set_eq(engine: State<Engine>, bands: [dsp::Band; dsp::EQ_BANDS]) {
     engine.shared.set_eq(bands)
+}
+
+#[derive(Serialize)]
+struct DenoiserStatus {
+    kind: String,
+    model: Option<dpdfnet::ModelInfo>,
+}
+
+#[derive(Clone, Serialize)]
+struct DownloadProgress {
+    model_id: String,
+    downloaded: u64,
+    total: Option<u64>,
+}
+
+fn model_search_dirs(app: &AppHandle) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(local) = app.path().app_local_data_dir() {
+        dirs.push(local.join("models"));
+    }
+    if let Ok(res) = app.path().resource_dir() {
+        dirs.push(res.join("models"));
+    }
+    dirs
+}
+
+#[tauri::command]
+fn list_dpdfnet_models(app: AppHandle) -> Vec<dpdfnet::AvailableModel> {
+    dpdfnet::discover_models(&model_search_dirs(&app))
+}
+
+#[tauri::command]
+async fn set_denoiser(
+    app: AppHandle,
+    kind: String,
+    model: Option<String>,
+) -> Result<DenoiserStatus, String> {
+    let cfg = match kind.as_str() {
+        "rnnoise" => DenoiserConfig::Rnnoise,
+        "fast-dpdfnet" => {
+            let path = dpdfnet::resolve_model(model.as_deref(), &model_search_dirs(&app))?;
+            DenoiserConfig::FastDpdfNet { model_path: path }
+        }
+        other => return Err(format!("Unknown noise canceller: {other}")),
+    };
+
+    let handle = app.clone();
+    let info = tauri::async_runtime::spawn_blocking(move || {
+        handle.state::<Engine>().set_denoiser(cfg)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    Ok(DenoiserStatus { kind, model: info })
+}
+
+#[tauri::command]
+async fn download_dpdfnet_model(app: AppHandle, model_id: String) -> Result<dpdfnet::AvailableModel, String> {
+    let dest_dir = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("models");
+
+    let handle = app.clone();
+    let id_for_cb = model_id.clone();
+    dpdfnet::download_preset(&model_id, &dest_dir, move |downloaded, total| {
+        let _ = handle.emit(
+            "dpdfnet-download",
+            DownloadProgress {
+                model_id: id_for_cb.clone(),
+                downloaded,
+                total,
+            },
+        );
+    })
+    .await?;
+
+    let models = dpdfnet::discover_models(&model_search_dirs(&app));
+    models
+        .into_iter()
+        .find(|m| m.id.eq_ignore_ascii_case(&model_id))
+        .ok_or_else(|| format!("Model '{model_id}' downloaded but could not be indexed."))
 }
 
 #[tauri::command]
@@ -243,6 +329,9 @@ fn main() {
             set_loudness,
             set_echo,
             set_eq,
+            list_dpdfnet_models,
+            set_denoiser,
+            download_dpdfnet_model,
             get_autostart,
             set_autostart,
             check_update,

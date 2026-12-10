@@ -83,6 +83,25 @@
           <h2>Background noise</h2>
           <div id="clean-bars" class="bars"></div>
           <p class="desc">Higher removes more fans, keyboard and room noise between your words.</p>
+
+          <h2>Noise canceller</h2>
+          <div id="denoiser-chips" class="chips" role="radiogroup" aria-label="Noise cancellation engine"></div>
+          <p id="denoiser-desc" class="desc"></p>
+
+          <div id="dpdfnet-box" class="dpdfnet-box" hidden>
+            <label class="field" for="dpdfnet-model">Model</label>
+            <select id="dpdfnet-model"></select>
+            <div id="dpdfnet-actions" class="dpdfnet-row" hidden>
+              <button id="dpdfnet-download" type="button" class="btn primary">Download model</button>
+              <progress id="dpdfnet-progress" max="100" value="0" hidden></progress>
+            </div>
+            <p id="dpdfnet-status" class="desc" aria-live="polite"></p>
+            <label class="field" for="dpdfnet-custom">Custom fast-dpdfnet .onnx path (optional)</label>
+            <div class="dpdfnet-row">
+              <input id="dpdfnet-custom" type="text" class="text-input" placeholder="e.g. C:\models\dpdfnet_baseline_bt_t4_qint8.onnx" autocomplete="off" />
+              <button id="dpdfnet-apply" type="button" class="btn">Use</button>
+            </div>
+          </div>
         </div>
         <div class="col">
           <h2>Speakers</h2>

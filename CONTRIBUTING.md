@@ -18,8 +18,8 @@ You need Windows 10/11, [Rust](https://rustup.rs) (MSVC toolchain), Node.js 20+ 
 Visual Studio Build Tools ("Desktop development with C++"). Use PowerShell.
 
 ```powershell
-git clone https://github.com/AmirPhenomenal/simple-clean-mic
-cd simple-clean-mic
+git clone https://github.com/Notplying/simple-clean-mic-fast-dpdfnet
+cd simple-clean-mic-fast-dpdfnet
 npm install
 npm run dev
 ```
@@ -35,7 +35,8 @@ cargo test --release
 
 | Path | What's there |
 | --- | --- |
-| `src-tauri/src/dsp.rs` | The cleaning chain (filters, RNNoise, gate, auto gain, EQ, compressor, limiter). |
+| `src-tauri/src/dsp.rs` | The cleaning chain (filters, RNNoise / Fast-DPDFNet, gate, auto gain, EQ, compressor, limiter). |
+| `src-tauri/src/dpdfnet.rs` | Native Rust Fast-DPDFNet / DPDFNet ONNX runtime (`seq_bt_v1` & `t1`), FIR resampler, and model manager. |
 | `src-tauri/src/audio.rs` | Devices, streams, resampling, echo removal. Runs on the real-time audio thread. |
 | `src-tauri/src/main.rs` | Tauri commands, tray, autostart, updater. |
 | `ui/` | Plain HTML/CSS/JS interface, no framework or build step. |

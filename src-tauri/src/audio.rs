@@ -3,14 +3,17 @@
 //! cpal streams live on a dedicated thread; the UI talks to it through a channel and
 //! reads meters from lock-free atomics.
 
-use crate::dsp::{Band, Chain, Settings, DEFAULT_EQ, EQ_BANDS, FRAME, SAMPLE_RATE};
+use crate::dpdfnet::{FastDpdfNet, ModelInfo};
+use crate::dsp::{Band, Chain, Denoiser, Settings, DEFAULT_EQ, EQ_BANDS, FRAME, SAMPLE_RATE};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig};
+use nnnoiseless::DenoiseState;
 use ringbuf::traits::{Consumer, Observer, Producer, Split};
 use ringbuf::{HeapCons, HeapProd, HeapRb};
 use serde::Serialize;
 use sonora::config::EchoCanceller;
 use sonora::AudioProcessing;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
@@ -413,7 +416,13 @@ fn open_output(name: &str, shared: &Arc<Shared>) -> Result<(Stream, Sink), Strin
     Ok((stream, sink))
 }
 
-fn open(input: &str, output: &str, monitor: Option<&str>, shared: &Arc<Shared>) -> Result<Vec<Stream>, String> {
+fn open(
+    input: &str,
+    output: &str,
+    monitor: Option<&str>,
+    shared: &Arc<Shared>,
+    denoiser: Denoiser,
+) -> Result<Vec<Stream>, String> {
     let mut streams = Vec::new();
     let mut sinks = Vec::new();
 
@@ -445,7 +454,7 @@ fn open(input: &str, output: &str, monitor: Option<&str>, shared: &Arc<Shared>) 
     let (cfg, fmt) = pick_config(&dev, true)?;
     let p = Processor {
         shared: shared.clone(),
-        chain: Chain::new(),
+        chain: Chain::with_denoiser(denoiser),
         channels: cfg.channels as usize,
         rs_in: Resampler::new(cfg.sample_rate.0, SAMPLE_RATE as u32),
         buf48: Vec::with_capacity(FRAME * 8),
@@ -472,8 +481,26 @@ fn open(input: &str, output: &str, monitor: Option<&str>, shared: &Arc<Shared>) 
 
 // ---------------------------------------------------------------- engine handle
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DenoiserConfig {
+    Rnnoise,
+    FastDpdfNet { model_path: PathBuf },
+}
+
+fn build_denoiser(cfg: &DenoiserConfig) -> Result<(Denoiser, Option<ModelInfo>), String> {
+    match cfg {
+        DenoiserConfig::Rnnoise => Ok((Denoiser::Rnnoise(DenoiseState::new()), None)),
+        DenoiserConfig::FastDpdfNet { model_path } => {
+            let dpdf = FastDpdfNet::from_file(model_path)?;
+            let info = dpdf.info();
+            Ok((Denoiser::FastDpdfNet(Box::new(dpdf)), Some(info)))
+        }
+    }
+}
+
 enum Cmd {
     Start { input: String, output: String, monitor: Option<String>, reply: Sender<Result<(), String>> },
+    SetDenoiser { config: DenoiserConfig, reply: Sender<Result<Option<ModelInfo>, String>> },
     Stop,
 }
 
@@ -504,22 +531,68 @@ impl Engine {
             .name("audio-engine".into())
             .spawn(move || {
                 let mut streams: Vec<Stream> = Vec::new();
+                let mut current_denoiser = DenoiserConfig::Rnnoise;
+                let mut last_start: Option<(String, String, Option<String>)> = None;
+
                 for cmd in rx {
-                    streams.clear(); // dropping streams closes the devices
-                    sh.running.store(false, Ordering::Relaxed);
-                    sh.echo_active.store(false, Ordering::Relaxed);
-                    *sh.error.lock().unwrap() = None;
-                    if let Cmd::Start { input, output, monitor, reply } = cmd {
-                        let res = open(&input, &output, monitor.as_deref(), &sh);
-                        match res {
-                            Ok(s) => {
-                                streams = s;
-                                sh.running.store(true, Ordering::Relaxed);
-                                let _ = reply.send(Ok(()));
+                    match cmd {
+                        Cmd::Stop => {
+                            streams.clear();
+                            last_start = None;
+                            sh.running.store(false, Ordering::Relaxed);
+                            sh.echo_active.store(false, Ordering::Relaxed);
+                            *sh.error.lock().unwrap() = None;
+                        }
+                        Cmd::Start { input, output, monitor, reply } => {
+                            streams.clear(); // dropping streams closes the devices
+                            sh.running.store(false, Ordering::Relaxed);
+                            sh.echo_active.store(false, Ordering::Relaxed);
+                            *sh.error.lock().unwrap() = None;
+                            last_start = Some((input.clone(), output.clone(), monitor.clone()));
+
+                            let res = build_denoiser(&current_denoiser)
+                                .and_then(|(d, _)| open(&input, &output, monitor.as_deref(), &sh, d));
+                            match res {
+                                Ok(s) => {
+                                    streams = s;
+                                    sh.running.store(true, Ordering::Relaxed);
+                                    let _ = reply.send(Ok(()));
+                                }
+                                Err(e) => {
+                                    sh.fail(e.clone());
+                                    let _ = reply.send(Err(e));
+                                }
                             }
-                            Err(e) => {
-                                sh.fail(e.clone());
-                                let _ = reply.send(Err(e));
+                        }
+                        Cmd::SetDenoiser { config, reply } => {
+                            // Load & validate the new denoiser before touching active streams.
+                            let built = build_denoiser(&config);
+                            match built {
+                                Err(e) => {
+                                    let _ = reply.send(Err(e));
+                                }
+                                Ok((denoiser, info)) => {
+                                    current_denoiser = config;
+                                    if let Some((ref input, ref output, ref monitor)) = last_start {
+                                        streams.clear();
+                                        sh.running.store(false, Ordering::Relaxed);
+                                        sh.echo_active.store(false, Ordering::Relaxed);
+                                        *sh.error.lock().unwrap() = None;
+                                        match open(input, output, monitor.as_deref(), &sh, denoiser) {
+                                            Ok(s) => {
+                                                streams = s;
+                                                sh.running.store(true, Ordering::Relaxed);
+                                                let _ = reply.send(Ok(info));
+                                            }
+                                            Err(e) => {
+                                                sh.fail(e.clone());
+                                                let _ = reply.send(Err(e));
+                                            }
+                                        }
+                                    } else {
+                                        let _ = reply.send(Ok(info));
+                                    }
+                                }
                             }
                         }
                     }
@@ -535,6 +608,16 @@ impl Engine {
             .lock()
             .unwrap()
             .send(Cmd::Start { input, output, monitor, reply })
+            .map_err(|e| e.to_string())?;
+        rx.recv().map_err(|e| e.to_string())?
+    }
+
+    pub fn set_denoiser(&self, config: DenoiserConfig) -> Result<Option<ModelInfo>, String> {
+        let (reply, rx) = channel();
+        self.tx
+            .lock()
+            .unwrap()
+            .send(Cmd::SetDenoiser { config, reply })
             .map_err(|e| e.to_string())?;
         rx.recv().map_err(|e| e.to_string())?
     }

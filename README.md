@@ -11,15 +11,16 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/AmirPhenomenal/simple-clean-mic/releases/latest"><img src="https://img.shields.io/github/v/release/AmirPhenomenal/simple-clean-mic?label=download&color=22e4e4&style=for-the-badge" alt="Latest release" /></a>
-  <a href="https://github.com/AmirPhenomenal/simple-clean-mic/releases"><img src="https://img.shields.io/github/downloads/AmirPhenomenal/simple-clean-mic/total?color=22e4e4&style=for-the-badge" alt="Downloads" /></a>
+  <a href="https://github.com/Notplying/simple-clean-mic-fast-dpdfnet/releases/latest"><img src="https://img.shields.io/github/v/release/Notplying/simple-clean-mic-fast-dpdfnet?label=download&color=22e4e4&style=for-the-badge" alt="Latest release" /></a>
+  <a href="https://github.com/Notplying/simple-clean-mic-fast-dpdfnet/releases"><img src="https://img.shields.io/github/downloads/Notplying/simple-clean-mic-fast-dpdfnet/total?color=22e4e4&style=for-the-badge" alt="Downloads" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0e1011?style=for-the-badge&logo=windows" alt="Windows 10 and 11" />
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/AmirPhenomenal/simple-clean-mic?color=0e1011&style=for-the-badge" alt="MIT license" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/Notplying/simple-clean-mic-fast-dpdfnet?color=0e1011&style=for-the-badge" alt="MIT license" /></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/AmirPhenomenal/simple-clean-mic/releases/latest"><b>⬇ Download Clean Mic for Windows</b></a>
+  <a href="https://github.com/Notplying/simple-clean-mic-fast-dpdfnet/releases/latest"><b>⬇ Download Clean Mic for Windows</b></a>
   &nbsp;·&nbsp; <a href="#how-to-set-it-up">Setup</a>
+  &nbsp;·&nbsp; <a href="docs/fast-dpdfnet.md">Fast-DPDFNet</a>
   &nbsp;·&nbsp; <a href="#faq">FAQ</a>
   &nbsp;·&nbsp; <a href="ROADMAP.md">Roadmap</a>
   &nbsp;·&nbsp; <a href="#contributing">Contribute</a>
@@ -41,9 +42,10 @@ mic in Discord, and you're done. Every setting is one slider with a plain-Englis
 
 ## Features
 
-- 🎙️ **AI noise removal.** Uses [RNNoise](https://jmvalin.ca/demo/rnnoise/), a neural network
-  trained to separate voice from noise. Removes fans, AC, keyboard and mouse clicks, traffic,
-  hum and room noise. One slider sets how strong it is.
+- 🎙️ **AI noise removal.** Choose between [RNNoise](https://jmvalin.ca/demo/rnnoise/) (lightweight,
+  instant, great for fans and keyboards) and [Fast-DPDFNet](https://github.com/suyash-singh101/fast-dpdfnet)
+  (optimized [Ceva-IP/DPDFNet](https://github.com/ceva-ip/DPDFNet) ONNX runtime that also removes
+  competing background voices, traffic and horns). One slider sets how strong it is.
 - 🔇 **Voice gate.** Background sound is pushed down between your words and opens instantly
   when you speak.
 - 🔊 **Automatic volume (AGC).** Whisper or shout, you come out at a steady, pleasant level.
@@ -69,7 +71,7 @@ mic in Discord, and you're done. Every setting is one slider with a plain-Englis
 ## How to set it up
 
 1. **Download** `Clean.Mic_x.y.z_x64-setup.exe` from the
-   [latest release](https://github.com/AmirPhenomenal/simple-clean-mic/releases/latest) and run it.
+   [latest release](https://github.com/Notplying/simple-clean-mic-fast-dpdfnet/releases/latest) and run it.
 2. The installer offers to install **VB-CABLE** (free virtual audio cable) if you don't have it.
    Say yes, then **restart your PC**.
 3. In the app where you talk, choose **CABLE Output** as your microphone:
@@ -92,7 +94,7 @@ That's it. The status at the top of Clean Mic says **Cleaning your voice** while
 | Tab | What it does |
 | --- | --- |
 | **Voice** | Mic level meters, voice style, voice volume and Bass / Mid / Treble. |
-| **Cleaning** | How strongly background noise is removed, and speaker-echo removal. |
+| **Cleaning** | Noise removal strength, **Noise canceller** (`RNNoise` or `Fast-DPDFNet` with model download / custom `.onnx`), and speaker-echo removal. |
 | **Fine-tune** | Equalizer: drag a dot to shape your voice, scroll on it to make it wider or narrower, double-click to flatten it. |
 | **Settings** | Which microphone to use, where to send the clean voice, start with Windows. |
 
@@ -141,6 +143,9 @@ subscription and no special hardware.
 Very little. Audio is processed in 10 ms frames with a small (~30 ms) output buffer, which you
 won't notice in calls or games.
 
+**Should I use RNNoise or Fast-DPDFNet?**
+RNNoise is built in, instant, and uses almost no CPU—great for fans, keyboards, and steady room noise. Switch to **Fast-DPDFNet** in the Cleaning tab if you also want to remove competing background voices, street traffic, or horns. See [docs/fast-dpdfnet.md](docs/fast-dpdfnet.md) for model presets and `QInt8` optimization instructions.
+
 **Does it record or upload my voice?**
 No. Everything is processed in memory on your PC. Nothing is saved or sent anywhere.
 
@@ -169,8 +174,8 @@ Windows only for now. The audio engine is cross-platform Rust, so ports are welc
 ## How it works
 
 ```
-mic ─► high-pass ─► AI denoise ─► echo removal ─► voice gate ─► auto volume ─► EQ ─► compressor ─► limiter ─► VB-CABLE
-                     (RNNoise)      (AEC3)                                                                   └─► headphones (optional)
+mic ─► high-pass ─► AI denoise ───────────► echo removal ─► voice gate ─► auto volume ─► EQ ─► compressor ─► limiter ─► VB-CABLE
+                    (RNNoise / Fast-DPDFNet)  (AEC3)                                                                   └─► headphones (optional)
 ```
 
 Audio is processed at 48 kHz in 10 ms frames on a dedicated real-time thread. The UI only sends
@@ -178,7 +183,8 @@ settings and reads level meters through lock-free atomics, so it can never stall
 
 Built with [Tauri 2](https://tauri.app) (Rust + a plain HTML/JS interface),
 [cpal](https://github.com/RustAudio/cpal) for audio devices (WASAPI),
-[nnnoiseless](https://github.com/jneem/nnnoiseless) (RNNoise in Rust) and
+[nnnoiseless](https://github.com/jneem/nnnoiseless) (RNNoise in Rust),
+[ort](https://github.com/pykeio/ort) (ONNX Runtime for [fast-dpdfnet](https://github.com/suyash-singh101/fast-dpdfnet) / DPDFNet), and
 [sonora](https://crates.io/crates/sonora) (WebRTC audio processing / AEC3).
 
 ## Contributing
@@ -204,6 +210,7 @@ Needs [Rust](https://rustup.rs) (MSVC toolchain), Node.js 20+, and the Visual St
 npm install
 npm run dev     # run the app
 npm run build   # build the installer (src-tauri/target/release/bundle/nsis/)
+npm run prepare:dpdfnet  # optional: export optimized fast-dpdfnet .onnx models into src-tauri/models/
 cd src-tauri; cargo test --release   # DSP and echo-removal tests
 ```
 
@@ -214,11 +221,13 @@ The first `dev`/`build` downloads the VB-CABLE driver pack into `src-tauri/vbcab
 
 | Path | What's there |
 | --- | --- |
-| `src-tauri/src/dsp.rs` | The cleaning chain: filters, denoise, gate, auto gain, EQ, compressor, limiter. |
+| `src-tauri/src/dsp.rs` | The cleaning chain: filters, denoise (`RNNoise` / `Fast-DPDFNet`), gate, auto gain, EQ, compressor, limiter. |
+| `src-tauri/src/dpdfnet.rs` | Native Rust `fast-dpdfnet` / DPDFNet ONNX runtime (`seq_bt_v1` & `t1`), FIR resampler, VAD, and model manager. |
 | `src-tauri/src/audio.rs` | Audio engine: devices, streams, resampling, echo removal. |
 | `src-tauri/src/main.rs` | App shell: commands for the UI, tray, autostart, updater. |
 | `ui/` | The interface (`index.html`, `main.js`, `style.css`). |
-| `scripts/` | VB-CABLE download and release helper. |
+| `docs/fast-dpdfnet.md` | Fast-DPDFNet usage, model presets, and optimization guide. |
+| `scripts/` | VB-CABLE download, `fast-dpdfnet` model optimizer, and release helper. |
 
 ### Releasing (maintainers)
 
@@ -235,9 +244,11 @@ verify updates.
 
 ## Credits
 
+- Based on [Clean Mic](https://github.com/AmirPhenomenal/simple-clean-mic) by AmirPhenomenal.
 - VB-CABLE is made by VB-Audio ([www.vb-cable.com](https://vb-cable.com)). It is donationware,
   all participations are welcome.
 - [RNNoise](https://jmvalin.ca/demo/rnnoise/) by Jean-Marc Valin, via nnnoiseless.
+- [fast-dpdfnet](https://github.com/suyash-singh101/fast-dpdfnet) by Suyash Singh and [DPDFNet](https://github.com/ceva-ip/DPDFNet) by Ceva, Inc. (Apache License 2.0), via ort.
 - WebRTC audio processing (AEC3), via sonora.
 - [Manrope](https://github.com/sharanda/manrope) font (SIL Open Font License).
 

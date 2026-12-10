@@ -29,7 +29,10 @@
     "active": true,
     "targets": ["nsis"],
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.ico"],
-    "resources": { "vbcable/": "vbcable/" },
+    "resources": {
+      "vbcable/": "vbcable/",
+      "models/": "models/"
+    },
     "createUpdaterArtifacts": true,
     "windows": {
       "nsis": {
@@ -41,7 +44,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDkzOEVFQTQ0NEU5RUFFRkUKUldUK3JwNU9ST3FPazVwUGszYUNYNTQ4QWF5WFdFSElVL3ZwVkxwUWJwOTBhYloyTzN6VGtqU0kK",
       "endpoints": [
-        "https://github.com/AmirPhenomenal/simple-clean-mic/releases/latest/download/latest.json"
+        "https://github.com/Notplying/simple-clean-mic-fast-dpdfnet/releases/latest/download/latest.json"
       ],
       "windows": { "installMode": "passive" }
     }

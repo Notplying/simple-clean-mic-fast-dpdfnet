@@ -3,3 +3,7 @@ src-tauri/target/
 src-tauri/gen/
 # downloaded by scripts/fetch-vbcable.mjs
 src-tauri/vbcable/
+# downloaded/exported ONNX models (keep .gitkeep)
+src-tauri/models/*.onnx
+src-tauri/models/*.part
+__pycache__/

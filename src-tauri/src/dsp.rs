@@ -1,7 +1,8 @@
 //! The "clean mic" processing chain. Everything runs at 48 kHz mono.
 //!
-//! high-pass -> AI denoise (RNNoise) -> voice gate -> auto gain -> EQ -> compressor -> limiter
+//! high-pass -> AI denoise (RNNoise or Fast-DPDFNet) -> voice gate -> auto gain -> EQ -> compressor -> limiter
 
+use crate::dpdfnet::FastDpdfNet;
 use nnnoiseless::DenoiseState;
 use serde::Deserialize;
 use std::f32::consts::PI;
@@ -141,9 +142,14 @@ pub struct Settings {
     pub loudness: f32,
 }
 
+pub enum Denoiser {
+    Rnnoise(Box<DenoiseState<'static>>),
+    FastDpdfNet(Box<FastDpdfNet>),
+}
+
 pub struct Chain {
     hpf: [Biquad; 2],
-    denoise: Box<DenoiseState<'static>>,
+    denoise: Denoiser,
     denoise_out: Vec<f32>,
     eq: [Biquad; EQ_BANDS],
 
@@ -164,10 +170,14 @@ pub struct Chain {
 
 impl Chain {
     pub fn new() -> Self {
+        Self::with_denoiser(Denoiser::Rnnoise(DenoiseState::new()))
+    }
+
+    pub fn with_denoiser(denoise: Denoiser) -> Self {
         Self {
             // 4th-order-ish rumble cut at 80 Hz
             hpf: [Biquad::highpass(80.0, 0.54), Biquad::highpass(80.0, 1.31)],
-            denoise: DenoiseState::new(),
+            denoise,
             denoise_out: vec![0.0; FRAME],
             eq: std::array::from_fn(|i| band_filter(i, &DEFAULT_EQ[i])),
             gate_gain: 0.0,
@@ -192,7 +202,7 @@ impl Chain {
     pub fn process_frame(&mut self, buf: &mut [f32], s: &Settings) -> f32 {
         debug_assert_eq!(buf.len(), FRAME);
 
-        // 1. high-pass, then scale to the i16 range RNNoise expects
+        // 1. high-pass (samples stay in -1..1)
         let mut energy = 0.0;
         for x in buf.iter_mut() {
             let mut y = *x;
@@ -200,7 +210,7 @@ impl Chain {
                 y = f.process(y);
             }
             energy += y * y;
-            *x = y * 32768.0;
+            *x = y;
         }
         let level = (energy / FRAME as f32).sqrt().max(1e-7);
 
@@ -212,14 +222,27 @@ impl Chain {
         }
 
         // 2. AI noise suppression
-        let vad = self.denoise.process_frame(&mut self.denoise_out, buf);
-        for (x, y) in buf.iter_mut().zip(self.denoise_out.iter()) {
-            *x = *y / 32768.0;
-        }
+        let vad = match &mut self.denoise {
+            Denoiser::Rnnoise(state) => {
+                for x in buf.iter_mut() {
+                    *x *= 32768.0;
+                }
+                let v = state.process_frame(&mut self.denoise_out, buf);
+                for (x, y) in buf.iter_mut().zip(self.denoise_out.iter()) {
+                    *x = *y / 32768.0;
+                }
+                v
+            }
+            Denoiser::FastDpdfNet(dpdf) => dpdf.process_frame(buf),
+        };
 
-        // 3. voice gate: RNNoise's voice detector AND clearly louder (+8 dB) than the background
+        // 3. voice gate: RNNoise uses VAD + pre-denoise SNR; Fast-DPDFNet uses denoised VAD directly
+        //    so loud competing voices/traffic in the raw mic don't block the gate.
         self.vad_smooth = self.vad_smooth * 0.6 + vad * 0.4;
-        let talking = self.vad_smooth > 0.45 && level > self.noise_floor * db_to_lin(8.0);
+        let talking = match self.denoise {
+            Denoiser::Rnnoise(_) => self.vad_smooth > 0.45 && level > self.noise_floor * db_to_lin(8.0),
+            Denoiser::FastDpdfNet(_) => self.vad_smooth > 0.45,
+        };
         if talking {
             self.gate_hold = 25; // keep open 250 ms after speech ends
         } else if self.gate_hold > 0 {

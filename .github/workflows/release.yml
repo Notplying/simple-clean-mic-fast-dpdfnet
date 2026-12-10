@@ -44,6 +44,19 @@ jobs:
         working-directory: src-tauri
         run: cargo test --release
 
+      - name: Configure updater signing
+        id: signing
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "has_key=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_key=false" >> "$GITHUB_OUTPUT"
+            node -e "const fs=require('fs');const p='src-tauri/tauri.conf.json';const c=JSON.parse(fs.readFileSync(p,'utf8'));c.bundle.createUpdaterArtifacts=false;fs.writeFileSync(p,JSON.stringify(c,null,2)+'\n');"
+          fi
+
       - name: Build installer and create GitHub Release
         uses: tauri-apps/tauri-action@v0
         env:
@@ -66,5 +79,5 @@ jobs:
 
             VB-CABLE is made by VB-Audio ([www.vb-cable.com](https://vb-cable.com)). It is donationware, all participations are welcome.
           generateReleaseNotes: true
-          releaseDraft: true
-          includeUpdaterJson: true
+          releaseDraft: false
+          includeUpdaterJson: ${{ steps.signing.outputs.has_key == 'true' }}

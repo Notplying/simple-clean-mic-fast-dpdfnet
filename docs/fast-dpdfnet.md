@@ -33,7 +33,7 @@ Clean Mic includes a native Rust ONNX runtime for [`suyash-singh101/fast-dpdfnet
 For maximum CPU savings (up to 68–84% lower CPU and 67% smaller model files via `seq_bt_v1` and per-channel `QInt8`), you can export optimized `.onnx` models with `scripts/prepare-fast-dpdfnet.py`:
 
 ```powershell
-pip install "git+https://github.com/suyash-singh101/fast-dpdfnet.git[convert]"
+pip install "fast-dpdfnet[convert] @ git+https://github.com/suyash-singh101/fast-dpdfnet.git"
 npm run prepare:dpdfnet -- --model baseline --mode bt --chunk-frames 4
 ```
 

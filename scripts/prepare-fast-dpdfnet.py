@@ -72,7 +72,7 @@ def main() -> int:
         print(
             "Error: 'fast-dpdfnet' is not installed in this Python environment.\n"
             "Install it with:\n"
-            '  pip install "git+https://github.com/suyash-singh101/fast-dpdfnet.git[convert]"\n',
+            '  pip install "fast-dpdfnet[convert] @ git+https://github.com/suyash-singh101/fast-dpdfnet.git"\n',
             file=sys.stderr,
         )
         return 1

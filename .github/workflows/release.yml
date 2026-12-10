@@ -49,7 +49,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
-          python -m pip install "git+https://github.com/suyash-singh101/fast-dpdfnet.git[convert]"
+          python -m pip install "fast-dpdfnet[convert] @ git+https://github.com/suyash-singh101/fast-dpdfnet.git"
           python scripts/prepare-fast-dpdfnet.py --model baseline --mode bt --chunk-frames 4 --quant qint8
           python scripts/prepare-fast-dpdfnet.py --model dpdfnet2_48khz_hr --mode t1 --quant qint8
 

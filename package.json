@@ -1,7 +1,7 @@
 {
   "name": "simple-clean-mic",
   "private": true,
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Free, open-source AI noise cancellation for your microphone on Windows: removes background noise and echo for Discord, OBS, Zoom and games.",
   "license": "MIT",
   "repository": {

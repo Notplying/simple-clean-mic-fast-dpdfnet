@@ -40,7 +40,7 @@ This repository is a fork of [AmirPhenomenal/simple-clean-mic](https://github.co
 
 - **Selectable noise canceller (`RNNoise` vs. `Fast-DPDFNet`):** Upstream Clean Mic uses RNNoise only. This fork adds a **Noise canceller** selector in the **Cleaning** tab so you can switch between lightweight **RNNoise** and **Fast-DPDFNet** (which also removes competing background voices, street traffic, and horns).
 - **Native Rust ONNX runtime (`src-tauri/src/dpdfnet.rs`):** Runs both `fast-dpdfnet` `seq_bt_v1` chunked models (FP32 and QInt8) and drop-in `t1` ONNX models (8 / 16 / 48 kHz HR) natively in Rust using `ort`, `realfft` (Vorbis STFT/ISTFT), an anti-aliased Kaiser-windowed FIR resampler, and a denoised-energy VAD estimator.
-- **Pre-bundled `fast-dpdfnet` models & custom `.onnx` support:** The Windows installer bundles optimized `fast-dpdfnet` QInt8 models (`Baseline 16 kHz seq_bt_v1` and `DPDFNet-2 HR 48 kHz t1`) so Fast-DPDFNet works offline immediately with zero post-install download. You can also download additional `Ceva-IP/DPDFNet` presets (`dpdfnet2`, `dpdfnet4`) with one click into `%LOCALAPPDATA%\com.simplecleanmic.app\models\`, or point to any custom `.onnx` file in the UI (or via `CLEAN_MIC_DPDFNET_MODEL`).
+- **Pre-bundled `fast-dpdfnet` models & custom `.onnx` support:** The Windows installer bundles optimized `fast-dpdfnet` QInt8 models (`Baseline 16 kHz t1` and `DPDFNet-2 HR 48 kHz t1`) so Fast-DPDFNet works offline immediately with zero post-install download. You can also download additional `Ceva-IP/DPDFNet` presets (`dpdfnet2`, `dpdfnet4`) with one click into `%LOCALAPPDATA%\com.simplecleanmic.app\models\`, or point to any custom `.onnx` file in the UI (or via `CLEAN_MIC_DPDFNET_MODEL`).
 - **Model optimization script (`scripts/prepare-fast-dpdfnet.py`):** Added `npm run prepare:dpdfnet` to download and export optimized `seq_bt_v1` / `t1` / `QInt8` ONNX models into `src-tauri/models/`.
 - **Fork releases & CI:** Release links, updater endpoints, and GitHub Actions workflows target this fork (`Notplying/simple-clean-mic-fast-dpdfnet`) and allow unsigned Windows NSIS release builds when `TAURI_SIGNING_PRIVATE_KEY` is not configured. (To enable signed in-app auto-updates for fork releases, replace `plugins.updater.pubkey` in `src-tauri/tauri.conf.json` with your own key and set `TAURI_SIGNING_PRIVATE_KEY` in GitHub Secrets.)
 
@@ -156,7 +156,7 @@ That's exactly what it's for: AI noise suppression, echo removal and automatic v
 subscription and no special hardware.
 
 **Does it add delay to my voice?**
-Very little. With **RNNoise** or **Fast-DPDFNet 48 kHz HR (`t1`)**, audio is processed in 10 ms frames with a small (~30 ms) output buffer. The bundled **Fast-DPDFNet Baseline (`seq_bt_v1`)** uses 40 ms chunks (~70–80 ms total) for lower CPU usage.
+Very little. With **RNNoise** or the bundled **Fast-DPDFNet QInt8 (`t1`)** models (`Baseline 16 kHz` & `DPDFNet-2 HR 48 kHz`), audio is processed in 10 ms frames with a small (~30 ms) output buffer. Custom `seq_bt_v1` chunked models use 40 ms chunks (~70–80 ms total) for lower CPU usage.
 
 **Should I use RNNoise or Fast-DPDFNet?**
 RNNoise is built in, instant, and uses almost no CPU—great for fans, keyboards, and steady room noise. Switch to **Fast-DPDFNet** in the Cleaning tab if you also want to remove competing background voices, street traffic, or horns (note: ONNX Runtime CPU builds require an x86-64 CPU with AVX2). See [docs/fast-dpdfnet.md](docs/fast-dpdfnet.md) for model presets and `QInt8` optimization instructions.

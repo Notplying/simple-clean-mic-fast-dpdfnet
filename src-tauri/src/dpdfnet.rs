@@ -82,7 +82,7 @@ const PRESETS: &[ModelPreset] = &[
         description: "Lowest CPU usage; supports fast-dpdfnet seq_bt_v1 and QInt8 models.",
         sample_rate: 16_000,
         size_mb: 8.7,
-        upstream_filename: "dpdfnet_baseline.onnx",
+        upstream_filename: "baseline.onnx",
         preferred_filenames: &[
             "dpdfnet_baseline_bt_t4_qint8.onnx",
             "dpdfnet_baseline_bt_t10_qint8.onnx",

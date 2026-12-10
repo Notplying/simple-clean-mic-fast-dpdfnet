@@ -51,9 +51,9 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
           python -m pip install "fast-dpdfnet[convert] @ git+https://github.com/suyash-singh101/fast-dpdfnet.git"
-          python scripts/prepare-fast-dpdfnet.py --model baseline --mode bt --chunk-frames 4 --quant qint8
+          python scripts/prepare-fast-dpdfnet.py --model baseline --mode t1 --quant qint8
           python scripts/prepare-fast-dpdfnet.py --model dpdfnet2_48khz_hr --mode t1 --quant qint8
-          foreach ($f in @("src-tauri/models/dpdfnet_baseline_bt_t4_qint8.onnx", "src-tauri/models/dpdfnet2_48khz_hr_t1_qint8.onnx")) {
+          foreach ($f in @("src-tauri/models/dpdfnet_baseline_t1_qint8.onnx", "src-tauri/models/dpdfnet2_48khz_hr_t1_qint8.onnx")) {
             $item = Get-Item -LiteralPath $f -ErrorAction Stop
             if ($item.Length -lt 100000) {
               throw "Bundled model $f is unexpectedly small ($($item.Length) bytes)"
@@ -66,7 +66,7 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           cargo test --release
-          $env:CLEAN_MIC_TEST_DPDFNET_MODEL = "models/dpdfnet_baseline_bt_t4_qint8.onnx"
+          $env:CLEAN_MIC_TEST_DPDFNET_MODEL = "models/dpdfnet_baseline_t1_qint8.onnx"
           cargo test --release fast_dpdfnet_real_model_denoises_noise -- --ignored
           $env:CLEAN_MIC_TEST_DPDFNET_MODEL = "models/dpdfnet2_48khz_hr_t1_qint8.onnx"
           cargo test --release fast_dpdfnet_real_model_denoises_noise -- --ignored

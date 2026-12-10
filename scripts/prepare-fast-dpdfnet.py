@@ -21,7 +21,7 @@ from pathlib import Path
 HF_BASE = "https://huggingface.co/Ceva-IP/DPDFNet/resolve/main/onnx"
 
 UPSTREAM_FILES = {
-    "baseline": "dpdfnet_baseline.onnx",
+    "baseline": "baseline.onnx",
     "dpdfnet2": "dpdfnet2.onnx",
     "dpdfnet4": "dpdfnet4.onnx",
     "dpdfnet8": "dpdfnet8.onnx",
@@ -69,8 +69,8 @@ def main() -> int:
     repo_root = Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser(description="Prepare optimized fast-dpdfnet ONNX models for Clean Mic.")
     parser.add_argument("--model", choices=sorted(UPSTREAM_FILES), default="baseline")
-    parser.add_argument("--mode", choices=["all", "bt", "t1"], default="bt",
-                        help="'bt' exports seq_bt_v1 (baseline only); 't1' exports drop-in T=1; 'all' exports both.")
+    parser.add_argument("--mode", choices=["all", "bt", "t1"], default="t1",
+                        help="'t1' exports drop-in T=1 (default, works on all models); 'bt' exports seq_bt_v1; 'all' exports both.")
     parser.add_argument("--quant", choices=["all", "fp32", "qint8"], default="all",
                         help="Which precision variants to export (default: all).")
     parser.add_argument("--chunk-frames", type=int, default=4,

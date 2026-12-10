@@ -42,7 +42,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDkzOEVFQTQ0NEU5RUFFRkUKUldUK3JwNU9ST3FPazVwUGszYUNYNTQ4QWF5WFdFSElVL3ZwVkxwUWJwOTBhYloyTzN6VGtqU0kK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDZGNkRDMEExOTZBMDY0Q0EKUldUS1pLQ1dvY0J0Ynk2cGUxQmc4K05oZGwrVGQydUxTU2QySVhWYWZxR3Mxb250UG44ZVJsWGUK",
       "endpoints": [
         "https://github.com/Notplying/simple-clean-mic-fast-dpdfnet/releases/latest/download/latest.json"
       ],

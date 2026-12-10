@@ -291,18 +291,21 @@ struct DspWorker {
 }
 
 impl DspWorker {
-    fn spawn(mut p: Processor) -> Result<Self, (String, Denoiser)> {
+    fn spawn(p: Processor) -> Result<Self, (String, Denoiser)> {
         let stop = Arc::new(AtomicBool::new(false));
         let pending_denoiser = Arc::new(Mutex::new(None));
         let has_pending = Arc::new(AtomicBool::new(false));
+        let slot = Arc::new(Mutex::new(Some(p)));
 
         let stop_t = stop.clone();
         let pending_t = pending_denoiser.clone();
         let has_pending_t = has_pending.clone();
+        let slot_t = slot.clone();
 
         let handle = std::thread::Builder::new()
             .name("audio-dsp".into())
             .spawn(move || {
+                let mut p = slot_t.lock().unwrap().take().expect("dsp processor");
                 while !stop_t.load(Ordering::Acquire) {
                     if has_pending_t.swap(false, Ordering::AcqRel) {
                         if let Some(new_d) = pending_t.lock().unwrap().take() {
@@ -339,7 +342,10 @@ impl DspWorker {
 
         match handle {
             Ok(handle) => Ok(Self { stop, pending_denoiser, has_pending, handle }),
-            Err(e) => Err((format!("Failed to spawn DSP thread: {e}"), p.chain.into_denoiser())),
+            Err(e) => Err((
+                format!("Failed to spawn DSP thread: {e}"),
+                slot.lock().unwrap().take().expect("dsp processor").chain.into_denoiser(),
+            )),
         }
     }
 

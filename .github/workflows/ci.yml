@@ -24,7 +24,17 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          save-always: true
 
       - name: Run tests
         working-directory: src-tauri
-        run: cargo test --release
+        shell: pwsh
+        run: |
+          $output = & cargo test --release 2>&1 | ForEach-Object { $_ | Out-Host; "$_" }
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            $tail = ($output | Select-Object -Last 60) -join "`n"
+            $enc = $tail -replace '%','%25' -replace "`r",'' -replace "`n",'%0A'
+            Write-Output "::error title=cargo test failed::$enc"
+            exit $code
+          }

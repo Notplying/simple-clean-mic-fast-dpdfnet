@@ -147,6 +147,15 @@ pub enum Denoiser {
     FastDpdfNet(Box<FastDpdfNet>),
 }
 
+impl Denoiser {
+    pub fn reset_state(&mut self) {
+        match self {
+            Denoiser::Rnnoise(state) => *state = DenoiseState::new(),
+            Denoiser::FastDpdfNet(dpdf) => dpdf.reset_state(),
+        }
+    }
+}
+
 pub struct Chain {
     hpf: [Biquad; 2],
     denoise: Denoiser,
@@ -194,6 +203,22 @@ impl Chain {
     pub fn set_eq(&mut self, bands: &[Band; EQ_BANDS]) {
         for (i, (f, b)) in self.eq.iter_mut().zip(bands).enumerate() {
             f.retune(band_filter(i, b));
+        }
+    }
+
+    pub fn set_denoiser(&mut self, denoise: Denoiser) {
+        self.denoise = denoise;
+        self.vad_smooth = 0.0;
+    }
+
+    pub fn into_denoiser(self) -> Denoiser {
+        self.denoise
+    }
+
+    pub fn take_error(&mut self) -> Option<String> {
+        match &mut self.denoise {
+            Denoiser::Rnnoise(_) => None,
+            Denoiser::FastDpdfNet(dpdf) => dpdf.take_error(),
         }
     }
 

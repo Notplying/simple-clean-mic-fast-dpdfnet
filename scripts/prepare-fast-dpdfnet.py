@@ -50,6 +50,21 @@ def download_upstream(model: str, cache_dir: Path) -> Path:
     return dest
 
 
+def atomic_export(dst: Path, fn) -> None:
+    tmp = dst.with_suffix(".onnx.part")
+    if tmp.exists():
+        tmp.unlink()
+    try:
+        fn(tmp)
+        if not tmp.is_file() or tmp.stat().st_size < 100_000:
+            raise RuntimeError(f"Exported model {dst.name} is missing or unexpectedly small.")
+        tmp.replace(dst)
+    except BaseException:
+        if tmp.exists():
+            tmp.unlink()
+        raise
+
+
 def main() -> int:
     repo_root = Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser(description="Prepare optimized fast-dpdfnet ONNX models for Clean Mic.")
@@ -64,6 +79,8 @@ def main() -> int:
     parser.add_argument("--cache-dir", type=Path, default=Path.home() / ".cache" / "fast-dpdfnet")
     parser.add_argument("--force", action="store_true", help="Re-export even if output .onnx already exists.")
     args = parser.parse_args()
+    if args.chunk_frames < 1:
+        parser.error("--chunk-frames must be >= 1")
 
     try:
         from fast_dpdfnet.batched_export import export_batched_baseline
@@ -86,12 +103,12 @@ def main() -> int:
         if args.quant in ("all", "fp32"):
             dst = out_dir / f"{stem}_t1_fp32.onnx"
             if args.force or not dst.is_file():
-                optimize_t1_onnx(src, dst, quantize_qint8=False)
+                atomic_export(dst, lambda tmp: optimize_t1_onnx(src, tmp, quantize_qint8=False))
             print(f"[T=1 FP32]     {dst} ({dst.stat().st_size / 1_048_576:.2f} MB)")
         if args.quant in ("all", "qint8"):
             dst = out_dir / f"{stem}_t1_qint8.onnx"
             if args.force or not dst.is_file():
-                optimize_t1_onnx(src, dst, quantize_qint8=True)
+                atomic_export(dst, lambda tmp: optimize_t1_onnx(src, tmp, quantize_qint8=True))
             print(f"[T=1 PC-QInt8] {dst} ({dst.stat().st_size / 1_048_576:.2f} MB)")
 
     if args.mode in ("all", "bt"):
@@ -105,13 +122,13 @@ def main() -> int:
         if args.quant in ("all", "fp32"):
             dst = out_dir / f"{stem}_bt_fp32.onnx"
             if args.force or not dst.is_file():
-                export_batched_baseline(src, dst, pad8_simd=True)
+                atomic_export(dst, lambda tmp: export_batched_baseline(src, tmp, pad8_simd=True))
             print(f"[Seq-BT FP32]  {dst} ({dst.stat().st_size / 1_048_576:.2f} MB)")
         if args.quant in ("all", "qint8"):
             t = args.chunk_frames
             dst = out_dir / f"{stem}_bt_t{t}_qint8.onnx"
             if args.force or not dst.is_file():
-                export_batched_baseline(src, dst, pad8_simd=True, fixed_t_qint8=t)
+                atomic_export(dst, lambda tmp: export_batched_baseline(src, tmp, pad8_simd=True, fixed_t_qint8=t))
             print(f"[Seq-BT QInt8] {dst} ({dst.stat().st_size / 1_048_576:.2f} MB)")
 
     print(f"\nReady! Models written to {out_dir}")

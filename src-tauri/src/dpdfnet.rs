@@ -12,11 +12,12 @@ use ort::value::TensorRef;
 use realfft::num_complex::Complex;
 use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
 use serde::Serialize;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::f32::consts::PI;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use crate::dsp::{FRAME, SAMPLE_RATE};
 
@@ -137,9 +138,37 @@ const PRESETS: &[ModelPreset] = &[
     },
 ];
 
+fn strip_wrapping_quotes(s: &str) -> &str {
+    let s = s.trim();
+    if s.len() >= 2
+        && ((s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\'')))
+    {
+        s[1..s.len() - 1].trim()
+    } else {
+        s
+    }
+}
+
+/// Returns a valid local `.onnx` file pointed to by `CLEAN_MIC_DPDFNET_MODEL`, if set.
+pub fn env_model_override() -> Option<PathBuf> {
+    let raw = std::env::var(ENV_MODEL_OVERRIDE).ok()?;
+    let trimmed = strip_wrapping_quotes(&raw);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let p = PathBuf::from(trimmed);
+    p.is_file().then_some(p)
+}
+
 fn is_optimized_filename(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.contains("_bt_") || lower.contains("_t1_") || lower.contains("qint8")
+}
+
+fn is_dynamic_baseline_bt_qint8(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    (lower.starts_with("dpdfnet_baseline_bt_t") || lower.starts_with("baseline_bt_t"))
+        && lower.ends_with("_qint8.onnx")
 }
 
 fn find_preset_file(preset: &ModelPreset, search_dirs: &[PathBuf]) -> Option<PathBuf> {
@@ -148,6 +177,22 @@ fn find_preset_file(preset: &ModelPreset, search_dirs: &[PathBuf]) -> Option<Pat
             let candidate = dir.join(filename);
             if candidate.is_file() {
                 return Some(candidate);
+            }
+        }
+    }
+    if preset.id == "baseline" {
+        for dir in search_dirs {
+            let Ok(entries) = std::fs::read_dir(dir) else { continue };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_file()
+                    && path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(is_dynamic_baseline_bt_qint8)
+                {
+                    return Some(path);
+                }
             }
         }
     }
@@ -187,7 +232,8 @@ pub fn discover_models(search_dirs: &[PathBuf]) -> Vec<AvailableModel> {
     }
 
     // Also surface any custom `.onnx` files dropped into the models directory.
-    for dir in search_dirs {
+    let mut seen_custom_names: HashSet<String> = HashSet::new();
+    for (dir_idx, dir) in search_dirs.iter().enumerate() {
         let Ok(entries) = std::fs::read_dir(dir) else { continue };
         for entry in entries.flatten() {
             let path = entry.path();
@@ -205,6 +251,12 @@ pub fn discover_models(search_dirs: &[PathBuf]) -> Vec<AvailableModel> {
                 .and_then(|n| n.to_str())
                 .unwrap_or("custom.onnx")
                 .to_string();
+            let display_name = if seen_custom_names.insert(file_name.to_ascii_lowercase()) {
+                file_name.clone()
+            } else {
+                let tag = if dir_idx == 0 { "local" } else { "bundled" };
+                format!("{file_name} ({tag})")
+            };
             let size_mb = std::fs::metadata(&path)
                 .map(|m| (m.len() as f32) / (1024.0 * 1024.0))
                 .unwrap_or(0.0);
@@ -218,7 +270,7 @@ pub fn discover_models(search_dirs: &[PathBuf]) -> Vec<AvailableModel> {
             claimed.push(path.clone());
             out.push(AvailableModel {
                 id: path.display().to_string(),
-                name: file_name.clone(),
+                name: display_name,
                 description: "Local ONNX model".to_string(),
                 sample_rate,
                 size_mb: (size_mb * 10.0).round() / 10.0,
@@ -235,14 +287,11 @@ pub fn discover_models(search_dirs: &[PathBuf]) -> Vec<AvailableModel> {
 
 /// Resolves a preset ID, filename, or explicit file path to a local `.onnx` file.
 pub fn resolve_model(spec: Option<&str>, search_dirs: &[PathBuf]) -> Result<PathBuf, String> {
-    let trimmed = spec.map(str::trim).filter(|s| !s.is_empty());
+    let trimmed = spec.map(strip_wrapping_quotes).filter(|s| !s.is_empty());
 
     if trimmed.is_none() {
-        if let Ok(env_path) = std::env::var(ENV_MODEL_OVERRIDE) {
-            let p = PathBuf::from(env_path.trim());
-            if p.is_file() {
-                return Ok(p);
-            }
+        if let Some(p) = env_model_override() {
+            return Ok(p);
         }
     }
 
@@ -306,6 +355,8 @@ where
     let url = format!("{HF_ONNX_BASE}/{}", preset.upstream_filename);
     let client = reqwest::Client::builder()
         .user_agent("simple-clean-mic")
+        .connect_timeout(Duration::from_secs(20))
+        .read_timeout(Duration::from_secs(60))
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
 
@@ -320,16 +371,53 @@ where
     }
 
     let total = resp.content_length();
-    let mut file = std::fs::File::create(&tmp).map_err(|e| format!("Failed to create temp file: {e}"))?;
-    let mut downloaded: u64 = 0;
+    let download_result: Result<u64, String> = async {
+        let mut file = std::fs::File::create(&tmp).map_err(|e| format!("Failed to create temp file: {e}"))?;
+        let mut downloaded: u64 = 0;
+        let mut last_emitted_bytes: u64 = 0;
+        let mut last_emitted_pct: u64 = 0;
+        let mut last_emitted_at = Instant::now();
 
-    while let Some(chunk) = resp.chunk().await.map_err(|e| format!("Download interrupted: {e}"))? {
-        file.write_all(&chunk).map_err(|e| format!("Failed to write model file: {e}"))?;
-        downloaded += chunk.len() as u64;
-        on_progress(downloaded, total);
+        while let Some(chunk) = resp.chunk().await.map_err(|e| format!("Download interrupted: {e}"))? {
+            file.write_all(&chunk).map_err(|e| format!("Failed to write model file: {e}"))?;
+            downloaded += chunk.len() as u64;
+
+            let should_emit = match total {
+                Some(t) if t > 0 => {
+                    let pct = (downloaded.saturating_mul(100) / t).min(100);
+                    if pct > last_emitted_pct || downloaded >= t {
+                        last_emitted_pct = pct;
+                        true
+                    } else {
+                        false
+                    }
+                }
+                _ => {
+                    downloaded.saturating_sub(last_emitted_bytes) >= 64 * 1024
+                        || last_emitted_at.elapsed() >= Duration::from_millis(80)
+                }
+            };
+            if should_emit {
+                last_emitted_bytes = downloaded;
+                last_emitted_at = Instant::now();
+                on_progress(downloaded, total);
+            }
+        }
+        if downloaded > last_emitted_bytes {
+            on_progress(downloaded, total);
+        }
+        file.flush().map_err(|e| format!("Failed to flush model file: {e}"))?;
+        Ok(downloaded)
     }
-    file.flush().map_err(|e| format!("Failed to flush model file: {e}"))?;
-    drop(file);
+    .await;
+
+    let downloaded = match download_result {
+        Ok(n) => n,
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+    };
 
     if downloaded < 100_000 {
         let _ = std::fs::remove_file(&tmp);
@@ -339,7 +427,10 @@ where
     if dest.exists() {
         let _ = std::fs::remove_file(&dest);
     }
-    std::fs::rename(&tmp, &dest).map_err(|e| format!("Failed to finalize model file: {e}"))?;
+    if let Err(e) = std::fs::rename(&tmp, &dest) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("Failed to finalize model file: {e}"));
+    }
     Ok(dest)
 }
 
@@ -511,7 +602,7 @@ pub struct VadEstimator {
 
 impl VadEstimator {
     pub fn new() -> Self {
-        Self { floor: 0.0 }
+        Self { floor: 10f32.powf(-65.0 / 20.0) }
     }
 
     /// Returns an estimated voice probability in `0.0..=1.0` for one 10 ms denoised frame.
@@ -519,24 +610,39 @@ impl VadEstimator {
         let energy: f32 = denoised_frame.iter().map(|x| x * x).sum();
         let rms = (energy / denoised_frame.len().max(1) as f32).sqrt().max(1e-7);
 
-        let min_floor = 10f32.powf(-62.0 / 20.0);
-        if self.floor == 0.0 || rms < self.floor {
-            self.floor = if self.floor == 0.0 {
-                rms.max(min_floor)
-            } else {
-                (self.floor * 0.85 + rms * 0.15).max(min_floor)
-            };
+        let min_floor = 10f32.powf(-65.0 / 20.0);
+        let max_floor = 10f32.powf(-44.0 / 20.0);
+        let snr_linear = rms / self.floor;
+
+        if rms < self.floor {
+            self.floor = (self.floor * 0.85 + rms * 0.15).max(min_floor);
+        } else if snr_linear < 3.162_277_7 {
+            // Within +10 dB of floor: likely steady residual background noise; adapt gently (~3.5 dB/s).
+            self.floor = (self.floor * 1.004).clamp(min_floor, max_floor);
         } else {
-            self.floor = (self.floor * 1.006).max(min_floor);
+            // Active speech (>= +10 dB): hold floor nearly steady (~0.35 dB/s) so long sentences never cut off.
+            self.floor = (self.floor * 1.0004).clamp(min_floor, max_floor);
         }
 
         let level_db = 20.0 * rms.log10();
         let snr_db = 20.0 * (rms / self.floor).log10();
 
-        let level_score = ((level_db + 52.0) / 14.0).clamp(0.0, 1.0);
-        let snr_score = ((snr_db - 6.0) / 12.0).clamp(0.0, 1.0);
+        let level_score = ((level_db + 60.0) / 14.0).clamp(0.0, 1.0);
+        let snr_score = ((snr_db - 6.0) / 10.0).clamp(0.0, 1.0);
         level_score.min(snr_score)
     }
+}
+
+fn copy_exact(dst: &mut [f32], src: &[f32], label: &str) -> Result<(), String> {
+    if dst.len() != src.len() {
+        return Err(format!(
+            "ONNX output '{label}' length mismatch: expected {}, got {}",
+            dst.len(),
+            src.len()
+        ));
+    }
+    dst.copy_from_slice(src);
+    Ok(())
 }
 
 // ---------------------------------------------------------------- metadata parsing helpers
@@ -571,6 +677,8 @@ struct SeqBtBackend {
     fft_spec: Vec<Complex<f32>>,
 
     // Per-stream recurrent & STFT state
+    erb_init: [f32; 32],
+    spec_init: [f32; 96],
     erb_st: [f32; 32],
     spec_st: [f32; 96],
     stft_tail: [f32; 160],
@@ -599,6 +707,33 @@ struct SeqBtBackend {
 
 impl SeqBtBackend {
     fn from_session(session: Session) -> Result<Self, String> {
+        const REQUIRED_INPUTS: [&str; 12] = [
+            "erb_feat",
+            "spec_feat",
+            "spec_scaled",
+            "erb_c0_buf",
+            "df_c0_buf",
+            "h_enc",
+            "h_erb",
+            "h_df",
+            "df_convp_buf",
+            "mask_spec_buf",
+            "coefs_buf",
+            "df_spec_buf",
+        ];
+        if session.inputs().len() != REQUIRED_INPUTS.len() || session.outputs().len() < 10 {
+            return Err(format!(
+                "Expected seq_bt_v1 ONNX model with 12 inputs and at least 10 outputs (got {} inputs, {} outputs).",
+                session.inputs().len(),
+                session.outputs().len()
+            ));
+        }
+        for name in REQUIRED_INPUTS {
+            if !session.inputs().iter().any(|i| i.name() == name) {
+                return Err(format!("seq_bt_v1 ONNX model missing required input '{name}'."));
+            }
+        }
+
         let meta = session.metadata().map_err(|e| e.to_string())?;
         let erb_b64 = meta
             .custom("erb_fb_f32_b64")
@@ -647,11 +782,12 @@ impl SeqBtBackend {
         let r2c_scratch = r2c.make_scratch_vec();
         let c2r_scratch = c2r.make_scratch_vec();
 
-        // Pre-seed output queue with one chunk of silence so every 10 ms call returns 160 samples smoothly.
+        // Pre-seed output queue with (chunk_t - 1) frames of silence so every 10 ms call
+        // returns 160 samples smoothly without adding an unnecessary extra frame of latency.
         let mut out_queue = VecDeque::with_capacity(chunk_t * 160 * 2);
-        out_queue.resize(chunk_t * 160, 0.0);
+        out_queue.resize((chunk_t - 1) * 160, 0.0);
 
-        Ok(Self {
+        let mut backend = Self {
             session,
             chunk_t,
             erb_fb,
@@ -662,6 +798,8 @@ impl SeqBtBackend {
             c2r_scratch,
             fft_time: vec![0.0; 320],
             fft_spec: vec![Complex::new(0.0, 0.0); 161],
+            erb_init: erb_st,
+            spec_init: spec_st,
             erb_st,
             spec_st,
             stft_tail: [0.0; 160],
@@ -682,22 +820,53 @@ impl SeqBtBackend {
             ola_pcm: vec![0.0; (chunk_t + 1) * 160],
             in_acc: Vec::with_capacity(chunk_t * 160),
             out_queue,
-        })
+        };
+
+        // Dry-run one silent chunk off the audio thread to validate tensor shapes and warm up ORT.
+        backend.in_acc.resize(chunk_t * 160, 0.0);
+        backend.run_chunk()?;
+        backend.reset_state();
+        Ok(backend)
     }
 
-    fn process_hop(&mut self, in_160: &[f32], out_160: &mut [f32]) {
+    fn reset_state(&mut self) {
+        self.erb_st = self.erb_init;
+        self.spec_st = self.spec_init;
+        self.stft_tail.fill(0.0);
+        self.ola_tail.fill(0.0);
+        self.erb_c0_buf.fill(0.0);
+        self.df_c0_buf.fill(0.0);
+        self.h_enc.fill(0.0);
+        self.h_erb.fill(0.0);
+        self.h_df.fill(0.0);
+        self.df_convp_buf.fill(0.0);
+        self.mask_spec_buf.fill(0.0);
+        self.coefs_buf.fill(0.0);
+        self.df_spec_buf.fill(0.0);
+        self.in_acc.clear();
+        self.out_queue.clear();
+        self.out_queue.resize((self.chunk_t - 1) * 160, 0.0);
+    }
+
+    fn process_hop(&mut self, in_160: &[f32], out_160: &mut [f32]) -> Result<(), String> {
+        let mut run_err = None;
         self.in_acc.extend_from_slice(in_160);
         if self.in_acc.len() >= self.chunk_t * 160 {
-            if self.run_chunk().is_err() {
-                // On unexpected runtime error, fall back to passthrough for this chunk.
+            if let Err(e) = self.run_chunk() {
+                // On unexpected runtime error, fall back to passthrough for this chunk and surface the error.
                 for &s in &self.in_acc {
                     self.out_queue.push_back(s);
                 }
+                run_err = Some(e);
             }
             self.in_acc.clear();
         }
         for dst in out_160.iter_mut() {
             *dst = self.out_queue.pop_front().unwrap_or(0.0);
+        }
+        match run_err {
+            Some(e) => Err(e),
+            None => Ok(()),
         }
     }
 
@@ -775,17 +944,28 @@ impl SeqBtBackend {
             ])
             .map_err(|e| e.to_string())?;
 
-        self.erb_c0_buf.copy_from_slice(outputs[1].try_extract_tensor::<f32>().map_err(|e| e.to_string())?.1);
-        self.df_c0_buf.copy_from_slice(outputs[2].try_extract_tensor::<f32>().map_err(|e| e.to_string())?.1);
-        self.h_enc.copy_from_slice(outputs[3].try_extract_tensor::<f32>().map_err(|e| e.to_string())?.1);
-        self.h_erb.copy_from_slice(outputs[4].try_extract_tensor::<f32>().map_err(|e| e.to_string())?.1);
-        self.h_df.copy_from_slice(outputs[5].try_extract_tensor::<f32>().map_err(|e| e.to_string())?.1);
-        self.df_convp_buf.copy_from_slice(outputs[6].try_extract_tensor::<f32>().map_err(|e| e.to_string())?.1);
-        self.mask_spec_buf.copy_from_slice(outputs[7].try_extract_tensor::<f32>().map_err(|e| e.to_string())?.1);
-        self.coefs_buf.copy_from_slice(outputs[8].try_extract_tensor::<f32>().map_err(|e| e.to_string())?.1);
-        self.df_spec_buf.copy_from_slice(outputs[9].try_extract_tensor::<f32>().map_err(|e| e.to_string())?.1);
+        if outputs.len() < 10 {
+            return Err(format!("Expected at least 10 ONNX outputs, got {}", outputs.len()));
+        }
+
+        copy_exact(&mut self.erb_c0_buf, outputs[1].try_extract_tensor::<f32>().map_err(|e| e.to_string())?.1, "erb_c0_buf")?;
+        copy_exact(&mut self.df_c0_buf, outputs[2].try_extract_tensor::<f32>().map_err(|e| e.to_string())?.1, "df_c0_buf")?;
+        copy_exact(&mut self.h_enc, outputs[3].try_extract_tensor::<f32>().map_err(|e| e.to_string())?.1, "h_enc")?;
+        copy_exact(&mut self.h_erb, outputs[4].try_extract_tensor::<f32>().map_err(|e| e.to_string())?.1, "h_erb")?;
+        copy_exact(&mut self.h_df, outputs[5].try_extract_tensor::<f32>().map_err(|e| e.to_string())?.1, "h_df")?;
+        copy_exact(&mut self.df_convp_buf, outputs[6].try_extract_tensor::<f32>().map_err(|e| e.to_string())?.1, "df_convp_buf")?;
+        copy_exact(&mut self.mask_spec_buf, outputs[7].try_extract_tensor::<f32>().map_err(|e| e.to_string())?.1, "mask_spec_buf")?;
+        copy_exact(&mut self.coefs_buf, outputs[8].try_extract_tensor::<f32>().map_err(|e| e.to_string())?.1, "coefs_buf")?;
+        copy_exact(&mut self.df_spec_buf, outputs[9].try_extract_tensor::<f32>().map_err(|e| e.to_string())?.1, "df_spec_buf")?;
 
         let (_, spec_e) = outputs[0].try_extract_tensor::<f32>().map_err(|e| e.to_string())?;
+        let expected_spec = t_len * freq_bins * 2;
+        if spec_e.len() < expected_spec {
+            return Err(format!(
+                "ONNX output 'spec_e' too short: expected at least {expected_spec}, got {}",
+                spec_e.len()
+            ));
+        }
 
         self.ola_pcm.fill(0.0);
         self.ola_pcm[..hop].copy_from_slice(&self.ola_tail);
@@ -837,6 +1017,7 @@ struct T1Backend {
     fft_time: Vec<f32>,
     fft_spec: Vec<Complex<f32>>,
     spec_in: Vec<f32>,
+    init_state: Vec<f32>,
     state: Vec<f32>,
     stft_tail: Vec<f32>,
     ola_tail: Vec<f32>,
@@ -909,7 +1090,7 @@ impl T1Backend {
         let r2c_scratch = r2c.make_scratch_vec();
         let c2r_scratch = c2r.make_scratch_vec();
 
-        Ok(Self {
+        let mut backend = Self {
             session,
             in_spec_name,
             in_state_name,
@@ -927,16 +1108,32 @@ impl T1Backend {
             fft_time: vec![0.0; win_len],
             fft_spec: vec![Complex::new(0.0, 0.0); freq_bins],
             spec_in: vec![0.0; freq_bins * 2],
+            init_state: state.clone(),
             state,
             stft_tail: vec![0.0; hop],
             ola_tail: vec![0.0; hop],
-        })
+        };
+
+        // Dry-run one silent hop off the audio thread to validate tensor shapes and warm up ORT.
+        let zeros = vec![0.0f32; hop];
+        let mut dummy = vec![0.0f32; hop];
+        backend.step(&zeros, &mut dummy)?;
+        backend.reset_state();
+        Ok(backend)
     }
 
-    fn process_hop(&mut self, in_hop: &[f32], out_hop: &mut [f32]) {
-        if self.step(in_hop, out_hop).is_err() {
+    fn reset_state(&mut self) {
+        self.state.copy_from_slice(&self.init_state);
+        self.stft_tail.fill(0.0);
+        self.ola_tail.fill(0.0);
+    }
+
+    fn process_hop(&mut self, in_hop: &[f32], out_hop: &mut [f32]) -> Result<(), String> {
+        if let Err(e) = self.step(in_hop, out_hop) {
             out_hop.copy_from_slice(in_hop);
+            return Err(e);
         }
+        Ok(())
     }
 
     fn step(&mut self, in_hop: &[f32], out_hop: &mut [f32]) -> Result<(), String> {
@@ -970,11 +1167,19 @@ impl T1Backend {
         let (_, next_state) = outputs[self.out_state_name.as_str()]
             .try_extract_tensor::<f32>()
             .map_err(|e| e.to_string())?;
-        self.state.copy_from_slice(next_state);
+        copy_exact(&mut self.state, next_state, &self.out_state_name)?;
 
         let (_, spec_e) = outputs[self.out_spec_name.as_str()]
             .try_extract_tensor::<f32>()
             .map_err(|e| e.to_string())?;
+        if spec_e.len() < freq_bins * 2 {
+            return Err(format!(
+                "ONNX output '{}' too short: expected at least {}, got {}",
+                self.out_spec_name,
+                freq_bins * 2,
+                spec_e.len()
+            ));
+        }
 
         for f in 0..freq_bins {
             self.fft_spec[f] = Complex::new(spec_e[f * 2], spec_e[f * 2 + 1]);
@@ -1009,6 +1214,8 @@ pub struct FastDpdfNet {
     hop_out: Vec<f32>,
     vad: VadEstimator,
     info: ModelInfo,
+    runtime_failed: bool,
+    runtime_error: Option<String>,
 }
 
 impl FastDpdfNet {
@@ -1072,6 +1279,8 @@ impl FastDpdfNet {
                 path: path.display().to_string(),
                 name: file_name,
             },
+            runtime_failed: false,
+            runtime_error: None,
         })
     }
 
@@ -1079,14 +1288,35 @@ impl FastDpdfNet {
         self.info.clone()
     }
 
+    pub fn take_error(&mut self) -> Option<String> {
+        self.runtime_error.take()
+    }
+
+    pub fn reset_state(&mut self) {
+        match &mut self.backend {
+            Backend::SeqBt(bt) => bt.reset_state(),
+            Backend::T1(t1) => t1.reset_state(),
+        }
+        self.resampler = FirResampler::new(self.resampler.factor);
+        self.vad = VadEstimator::new();
+        self.runtime_failed = false;
+        self.runtime_error = None;
+    }
+
     /// Denoise one 10 ms frame (`FRAME = 480` samples at 48 kHz, in `-1.0..1.0`) in place.
     /// Returns an estimated voice-activity probability in `0.0..=1.0`.
     pub fn process_frame(&mut self, buf: &mut [f32]) -> f32 {
         debug_assert_eq!(buf.len(), FRAME);
         self.resampler.downsample(buf, &mut self.hop_in);
-        match &mut self.backend {
+        let res = match &mut self.backend {
             Backend::SeqBt(bt) => bt.process_hop(&self.hop_in, &mut self.hop_out),
             Backend::T1(t1) => t1.process_hop(&self.hop_in, &mut self.hop_out),
+        };
+        if let Err(e) = res {
+            if !self.runtime_failed {
+                self.runtime_failed = true;
+                self.runtime_error = Some(e);
+            }
         }
         self.resampler.upsample(&self.hop_out, buf);
         self.vad.update(buf)
@@ -1180,6 +1410,60 @@ mod tests {
     }
 
     #[test]
+    fn vad_estimator_opens_for_quiet_speech() {
+        let mut vad = VadEstimator::new();
+        let silence = vec![0.0003f32; FRAME];
+        for _ in 0..50 {
+            vad.update(&silence);
+        }
+        // -50 dBFS peak-equivalent sine (~0.00316 RMS) typical of unboosted dynamic mics
+        let amp = 10f32.powf(-50.0 / 20.0) * std::f32::consts::SQRT_2;
+        let quiet_speech: Vec<f32> = (0..FRAME)
+            .map(|i| (2.0 * PI * 220.0 * i as f32 / SAMPLE_RATE).sin() * amp)
+            .collect();
+        let v = vad.update(&quiet_speech);
+        assert!(v > 0.5, "quiet speech at -50 dBFS produced vad={v}");
+    }
+
+    #[test]
+    fn vad_estimator_holds_during_sustained_speech() {
+        let mut vad = VadEstimator::new();
+        let speech: Vec<f32> = (0..FRAME)
+            .map(|i| (2.0 * PI * 220.0 * i as f32 / SAMPLE_RATE).sin() * 0.08)
+            .collect();
+        let mut last = 0.0;
+        for _ in 0..1000 {
+            last = vad.update(&speech);
+        }
+        assert!(last > 0.7, "sustained speech dropped vad to {last}");
+    }
+
+    #[test]
+    fn vad_estimator_detects_speech_on_first_frame() {
+        let mut vad = VadEstimator::new();
+        let speech: Vec<f32> = (0..FRAME)
+            .map(|i| (2.0 * PI * 220.0 * i as f32 / SAMPLE_RATE).sin() * 0.08)
+            .collect();
+        let v = vad.update(&speech);
+        assert!(v > 0.7, "first-frame speech produced vad={v}");
+    }
+
+    #[test]
+    fn resolve_model_strips_windows_quotes() {
+        let tmp = std::env::temp_dir().join(format!("clean-mic-quote-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let model = tmp.join("custom.onnx");
+        std::fs::write(&model, vec![0u8; 16]).unwrap();
+
+        let quoted = format!("\"{}\"", model.display());
+        let resolved = resolve_model(Some(&quoted), &[]).unwrap();
+        assert_eq!(resolved, model);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
     fn discover_models_prefers_optimized_fast_dpdfnet_variants() {
         let tmp = std::env::temp_dir().join(format!("clean-mic-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
@@ -1227,5 +1511,22 @@ mod tests {
         assert!(tail.iter().all(|v| v.is_finite()));
         let rms = (tail.iter().map(|v| v * v).sum::<f32>() / tail.len() as f32).sqrt();
         assert!(rms < 0.01, "expected denoised RMS < 0.01, got {rms}");
+
+        // Also verify voice-band harmonic signal passes through (catches broken scaling / all-zero output).
+        let mut tone_out = Vec::new();
+        for f in 0..150 {
+            for (i, x) in buf.iter_mut().enumerate() {
+                let t = (f * FRAME + i) as f32 / SAMPLE_RATE;
+                *x = 0.10 * (2.0 * PI * 220.0 * t).sin()
+                    + 0.06 * (2.0 * PI * 440.0 * t).sin()
+                    + 0.04 * (2.0 * PI * 880.0 * t).sin();
+            }
+            chain.process_frame(&mut buf, &s);
+            tone_out.extend_from_slice(&buf);
+        }
+        let tone_tail = &tone_out[tone_out.len() / 2..];
+        assert!(tone_tail.iter().all(|v| v.is_finite()));
+        let tone_rms = (tone_tail.iter().map(|v| v * v).sum::<f32>() / tone_tail.len() as f32).sqrt();
+        assert!(tone_rms > 0.03, "expected voice-band signal pass-through RMS > 0.03, got {tone_rms}");
     }
 }

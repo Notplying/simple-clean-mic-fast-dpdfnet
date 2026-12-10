@@ -17,6 +17,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 // ---------------------------------------------------------------- shared state
 
@@ -181,7 +182,7 @@ impl Resampler {
     }
 }
 
-// ---------------------------------------------------------------- processor (runs in the input callback)
+// ---------------------------------------------------------------- processor (runs on dedicated audio-dsp thread)
 
 struct Sink {
     rs: Resampler,
@@ -192,9 +193,7 @@ struct Sink {
 struct Processor {
     shared: Arc<Shared>,
     chain: Chain,
-    channels: usize,
-    rs_in: Resampler,
-    buf48: Vec<f32>,
+    in_cons: HeapCons<f32>,
     frame: Vec<f32>,
     raw: Vec<f32>,
     sinks: Vec<Sink>,
@@ -243,26 +242,6 @@ impl Echo {
 }
 
 impl Processor {
-    fn push<T>(&mut self, data: &[T])
-    where
-        T: SizedSample,
-        f32: FromSample<T>,
-    {
-        for chunk in data.chunks(self.channels) {
-            let mono = chunk.iter().map(|s| f32::from_sample(*s)).sum::<f32>() / self.channels as f32;
-            self.rs_in.push(mono, &mut self.buf48);
-        }
-
-        let mut consumed = 0;
-        while self.buf48.len() - consumed >= FRAME {
-            self.frame.clear();
-            self.frame.extend_from_slice(&self.buf48[consumed..consumed + FRAME]);
-            consumed += FRAME;
-            self.process_frame();
-        }
-        self.buf48.drain(..consumed);
-    }
-
     fn process_frame(&mut self) {
         let sh = &self.shared;
 
@@ -286,6 +265,9 @@ impl Processor {
         }
         let settings = Settings { strength: sh.strength.load(), loudness: sh.loudness.load() };
         let vad = self.chain.process_frame(&mut self.frame, &settings);
+        if let Some(err) = self.chain.take_error() {
+            sh.fail(format!("Fast-DPDFNet error: {err}"));
+        }
         sh.voice.store(vad);
         let out: &[f32] = if sh.enabled.load(Ordering::Relaxed) { &self.frame } else { &self.raw };
 
@@ -301,18 +283,107 @@ impl Processor {
     }
 }
 
+struct DspWorker {
+    stop: Arc<AtomicBool>,
+    pending_denoiser: Arc<Mutex<Option<Denoiser>>>,
+    has_pending: Arc<AtomicBool>,
+    handle: std::thread::JoinHandle<Denoiser>,
+}
+
+impl DspWorker {
+    fn spawn(mut p: Processor) -> Result<Self, (String, Denoiser)> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let pending_denoiser = Arc::new(Mutex::new(None));
+        let has_pending = Arc::new(AtomicBool::new(false));
+
+        let stop_t = stop.clone();
+        let pending_t = pending_denoiser.clone();
+        let has_pending_t = has_pending.clone();
+
+        let handle = std::thread::Builder::new()
+            .name("audio-dsp".into())
+            .spawn(move || {
+                while !stop_t.load(Ordering::Acquire) {
+                    if has_pending_t.swap(false, Ordering::AcqRel) {
+                        if let Some(new_d) = pending_t.lock().unwrap().take() {
+                            p.chain.set_denoiser(new_d);
+                        }
+                    }
+
+                    let have = p.in_cons.occupied_len();
+                    if have > FRAME * 20 {
+                        p.in_cons.skip(have - FRAME * 2);
+                    }
+
+                    while !stop_t.load(Ordering::Acquire) && p.in_cons.occupied_len() >= FRAME {
+                        if has_pending_t.swap(false, Ordering::AcqRel) {
+                            if let Some(new_d) = pending_t.lock().unwrap().take() {
+                                p.chain.set_denoiser(new_d);
+                            }
+                        }
+                        p.frame.resize(FRAME, 0.0);
+                        p.in_cons.pop_slice(&mut p.frame);
+                        p.process_frame();
+                    }
+
+                    if !stop_t.load(Ordering::Acquire) && p.in_cons.occupied_len() < FRAME {
+                        std::thread::park_timeout(Duration::from_millis(5));
+                    }
+                }
+                if let Some(pending) = pending_t.lock().unwrap().take() {
+                    pending
+                } else {
+                    p.chain.into_denoiser()
+                }
+            });
+
+        match handle {
+            Ok(handle) => Ok(Self { stop, pending_denoiser, has_pending, handle }),
+            Err(e) => Err((format!("Failed to spawn DSP thread: {e}"), p.chain.into_denoiser())),
+        }
+    }
+
+    fn swap_denoiser(&self, denoiser: Denoiser) {
+        *self.pending_denoiser.lock().unwrap() = Some(denoiser);
+        self.has_pending.store(true, Ordering::Release);
+        self.handle.thread().unpark();
+    }
+
+    fn stop(self) -> Denoiser {
+        self.stop.store(true, Ordering::Release);
+        self.handle.thread().unpark();
+        self.handle.join().expect("join dsp thread")
+    }
+}
+
 // ---------------------------------------------------------------- stream builders
 
-fn build_input<T>(dev: &Device, cfg: &StreamConfig, mut p: Processor) -> Result<Stream, String>
+fn build_input<T>(
+    dev: &Device,
+    cfg: &StreamConfig,
+    mut prod: HeapProd<f32>,
+    wake: std::thread::Thread,
+    shared: Arc<Shared>,
+) -> Result<Stream, String>
 where
     T: SizedSample,
     f32: FromSample<T>,
 {
-    let sh = p.shared.clone();
+    let channels = cfg.channels as usize;
+    let mut rs_in = Resampler::new(cfg.sample_rate.0, SAMPLE_RATE as u32);
+    let mut scratch = Vec::with_capacity(FRAME * 4);
     dev.build_input_stream(
         cfg,
-        move |data: &[T], _| p.push(data),
-        move |e| sh.fail(format!("Microphone error: {e}")),
+        move |data: &[T], _| {
+            scratch.clear();
+            for chunk in data.chunks(channels) {
+                let mono = chunk.iter().map(|s| f32::from_sample(*s)).sum::<f32>() / channels as f32;
+                rs_in.push(mono, &mut scratch);
+            }
+            prod.push_slice(&scratch);
+            wake.unpark();
+        },
+        move |e| shared.fail(format!("Microphone error: {e}")),
         None,
     )
     .map_err(|e| e.to_string())
@@ -422,15 +493,21 @@ fn open(
     monitor: Option<&str>,
     shared: &Arc<Shared>,
     denoiser: Denoiser,
-) -> Result<Vec<Stream>, String> {
+) -> Result<(Vec<Stream>, DspWorker), (String, Denoiser)> {
     let mut streams = Vec::new();
     let mut sinks = Vec::new();
 
-    let (s, k) = open_output(output, shared)?;
+    let (s, k) = match open_output(output, shared) {
+        Ok(v) => v,
+        Err(e) => return Err((e, denoiser)),
+    };
     streams.push(s);
     sinks.push(k);
     if let Some(m) = monitor.filter(|m| *m != output) {
-        let (s, k) = open_output(m, shared)?;
+        let (s, k) = match open_output(m, shared) {
+            Ok(v) => v,
+            Err(e) => return Err((e, denoiser)),
+        };
         streams.push(s);
         sinks.push(k);
     }
@@ -450,33 +527,55 @@ fn open(
         None
     };
 
-    let dev = find(true, input)?;
-    let (cfg, fmt) = pick_config(&dev, true)?;
+    let dev = match find(true, input) {
+        Ok(d) => d,
+        Err(e) => return Err((e, denoiser)),
+    };
+    let (cfg, fmt) = match pick_config(&dev, true) {
+        Ok(c) => c,
+        Err(e) => return Err((e, denoiser)),
+    };
+
+    let (in_prod, in_cons) = HeapRb::<f32>::new(SAMPLE_RATE as usize).split();
     let p = Processor {
         shared: shared.clone(),
         chain: Chain::with_denoiser(denoiser),
-        channels: cfg.channels as usize,
-        rs_in: Resampler::new(cfg.sample_rate.0, SAMPLE_RATE as u32),
-        buf48: Vec::with_capacity(FRAME * 8),
-        frame: Vec::with_capacity(FRAME),
+        in_cons,
+        frame: vec![0.0; FRAME],
         raw: Vec::with_capacity(FRAME),
         sinks,
         eq_seen: u32::MAX, // forces the current EQ to load on the first frame
         echo,
     };
+    let worker = DspWorker::spawn(p)?;
+    let wake = worker.handle.thread().clone();
+
+    let sh = shared.clone();
     let stream = match fmt {
-        SampleFormat::F32 => build_input::<f32>(&dev, &cfg, p),
-        SampleFormat::I16 => build_input::<i16>(&dev, &cfg, p),
-        SampleFormat::U16 => build_input::<u16>(&dev, &cfg, p),
-        SampleFormat::I32 => build_input::<i32>(&dev, &cfg, p),
+        SampleFormat::F32 => build_input::<f32>(&dev, &cfg, in_prod, wake, sh),
+        SampleFormat::I16 => build_input::<i16>(&dev, &cfg, in_prod, wake, sh),
+        SampleFormat::U16 => build_input::<u16>(&dev, &cfg, in_prod, wake, sh),
+        SampleFormat::I32 => build_input::<i32>(&dev, &cfg, in_prod, wake, sh),
         f => Err(format!("Unsupported mic format {f:?}")),
-    }?;
+    };
+    let stream = match stream {
+        Ok(s) => s,
+        Err(e) => {
+            drop(streams);
+            let d = worker.stop();
+            return Err((e, d));
+        }
+    };
     streams.push(stream);
 
     for s in &streams {
-        s.play().map_err(|e| e.to_string())?;
+        if let Err(e) = s.play().map_err(|e| e.to_string()) {
+            drop(streams);
+            let d = worker.stop();
+            return Err((e, d));
+        }
     }
-    Ok(streams)
+    Ok((streams, worker))
 }
 
 // ---------------------------------------------------------------- engine handle
@@ -487,7 +586,7 @@ pub enum DenoiserConfig {
     FastDpdfNet { model_path: PathBuf },
 }
 
-fn build_denoiser(cfg: &DenoiserConfig) -> Result<(Denoiser, Option<ModelInfo>), String> {
+pub fn build_denoiser(cfg: &DenoiserConfig) -> Result<(Denoiser, Option<ModelInfo>), String> {
     match cfg {
         DenoiserConfig::Rnnoise => Ok((Denoiser::Rnnoise(DenoiseState::new()), None)),
         DenoiserConfig::FastDpdfNet { model_path } => {
@@ -500,7 +599,7 @@ fn build_denoiser(cfg: &DenoiserConfig) -> Result<(Denoiser, Option<ModelInfo>),
 
 enum Cmd {
     Start { input: String, output: String, monitor: Option<String>, reply: Sender<Result<(), String>> },
-    SetDenoiser { config: DenoiserConfig, reply: Sender<Result<Option<ModelInfo>, String>> },
+    SetDenoiser { config: DenoiserConfig, denoiser: Denoiser, reply: Sender<()> },
     Stop,
 }
 
@@ -531,69 +630,67 @@ impl Engine {
             .name("audio-engine".into())
             .spawn(move || {
                 let mut streams: Vec<Stream> = Vec::new();
+                let mut worker: Option<DspWorker> = None;
+                let mut cached_denoiser: Option<Denoiser> = None;
                 let mut current_denoiser = DenoiserConfig::Rnnoise;
-                let mut last_start: Option<(String, String, Option<String>)> = None;
 
                 for cmd in rx {
                     match cmd {
                         Cmd::Stop => {
                             streams.clear();
-                            last_start = None;
+                            if let Some(w) = worker.take() {
+                                cached_denoiser = Some(w.stop());
+                            }
                             sh.running.store(false, Ordering::Relaxed);
                             sh.echo_active.store(false, Ordering::Relaxed);
                             *sh.error.lock().unwrap() = None;
                         }
                         Cmd::Start { input, output, monitor, reply } => {
                             streams.clear(); // dropping streams closes the devices
+                            let mut denoiser = if let Some(w) = worker.take() {
+                                w.stop()
+                            } else if let Some(d) = cached_denoiser.take() {
+                                d
+                            } else {
+                                match build_denoiser(&current_denoiser) {
+                                    Ok((d, _)) => d,
+                                    Err(e) => {
+                                        sh.running.store(false, Ordering::Relaxed);
+                                        sh.echo_active.store(false, Ordering::Relaxed);
+                                        sh.fail(e.clone());
+                                        let _ = reply.send(Err(e));
+                                        continue;
+                                    }
+                                }
+                            };
+                            denoiser.reset_state();
                             sh.running.store(false, Ordering::Relaxed);
                             sh.echo_active.store(false, Ordering::Relaxed);
                             *sh.error.lock().unwrap() = None;
-                            last_start = Some((input.clone(), output.clone(), monitor.clone()));
 
-                            let res = build_denoiser(&current_denoiser)
-                                .and_then(|(d, _)| open(&input, &output, monitor.as_deref(), &sh, d));
-                            match res {
-                                Ok(s) => {
+                            match open(&input, &output, monitor.as_deref(), &sh, denoiser) {
+                                Ok((s, w)) => {
                                     streams = s;
+                                    worker = Some(w);
                                     sh.running.store(true, Ordering::Relaxed);
                                     let _ = reply.send(Ok(()));
                                 }
-                                Err(e) => {
+                                Err((e, d)) => {
+                                    cached_denoiser = Some(d);
                                     sh.fail(e.clone());
                                     let _ = reply.send(Err(e));
                                 }
                             }
                         }
-                        Cmd::SetDenoiser { config, reply } => {
-                            // Load & validate the new denoiser before touching active streams.
-                            let built = build_denoiser(&config);
-                            match built {
-                                Err(e) => {
-                                    let _ = reply.send(Err(e));
-                                }
-                                Ok((denoiser, info)) => {
-                                    current_denoiser = config;
-                                    if let Some((ref input, ref output, ref monitor)) = last_start {
-                                        streams.clear();
-                                        sh.running.store(false, Ordering::Relaxed);
-                                        sh.echo_active.store(false, Ordering::Relaxed);
-                                        *sh.error.lock().unwrap() = None;
-                                        match open(input, output, monitor.as_deref(), &sh, denoiser) {
-                                            Ok(s) => {
-                                                streams = s;
-                                                sh.running.store(true, Ordering::Relaxed);
-                                                let _ = reply.send(Ok(info));
-                                            }
-                                            Err(e) => {
-                                                sh.fail(e.clone());
-                                                let _ = reply.send(Err(e));
-                                            }
-                                        }
-                                    } else {
-                                        let _ = reply.send(Ok(info));
-                                    }
-                                }
+                        Cmd::SetDenoiser { config, denoiser, reply } => {
+                            current_denoiser = config;
+                            *sh.error.lock().unwrap() = None;
+                            if let Some(ref w) = worker {
+                                w.swap_denoiser(denoiser);
+                            } else {
+                                cached_denoiser = Some(denoiser);
                             }
+                            let _ = reply.send(());
                         }
                     }
                 }
@@ -613,13 +710,17 @@ impl Engine {
     }
 
     pub fn set_denoiser(&self, config: DenoiserConfig) -> Result<Option<ModelInfo>, String> {
+        // Load, validate, and warm up the new denoiser on the caller's worker thread
+        // before touching the audio engine or active streams.
+        let (denoiser, info) = build_denoiser(&config)?;
         let (reply, rx) = channel();
         self.tx
             .lock()
             .unwrap()
-            .send(Cmd::SetDenoiser { config, reply })
+            .send(Cmd::SetDenoiser { config, denoiser, reply })
             .map_err(|e| e.to_string())?;
-        rx.recv().map_err(|e| e.to_string())?
+        rx.recv().map_err(|e| e.to_string())?;
+        Ok(info)
     }
 
     pub fn stop(&self) {

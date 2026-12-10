@@ -5,10 +5,10 @@ makes a real difference.
 
 ## Ways to help
 
-- **Report a bug** or **suggest a feature** with the [issue templates](https://github.com/AmirPhenomenal/simple-clean-mic/issues/new/choose).
-- **Share how it sounds** with your mic and setup in [Discussions](https://github.com/AmirPhenomenal/simple-clean-mic/discussions).
-- **Pick up an issue** labeled [good first issue](https://github.com/AmirPhenomenal/simple-clean-mic/labels/good%20first%20issue)
-  or [help wanted](https://github.com/AmirPhenomenal/simple-clean-mic/labels/help%20wanted).
+- **Report a bug** or **suggest a feature** with the [issue templates](https://github.com/Notplying/simple-clean-mic-fast-dpdfnet/issues/new/choose).
+- **Share how it sounds** with your mic and setup in [Discussions](https://github.com/Notplying/simple-clean-mic-fast-dpdfnet/discussions).
+- **Pick up an issue** labeled [good first issue](https://github.com/Notplying/simple-clean-mic-fast-dpdfnet/labels/good%20first%20issue)
+  or [help wanted](https://github.com/Notplying/simple-clean-mic-fast-dpdfnet/labels/help%20wanted).
   Comment on it so nobody else works on the same thing.
 - **Star the repo** so more people find it.
 

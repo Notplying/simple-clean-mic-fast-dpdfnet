@@ -7,7 +7,7 @@ Clean Mic includes a native Rust ONNX runtime for [`suyash-singh101/fast-dpdfnet
 | | **RNNoise** (default) | **Fast-DPDFNet** |
 | --- | --- | --- |
 | Best for | Fans, AC, keyboard/mouse clicks, steady room noise | Competing background voices, street traffic, horns, cafes |
-| Download required | None (built in) | One-time model download (~2.8–11.6 MB) |
+| Download required | None (built in) | Baseline 16 kHz & DPDFNet-2 HR 48 kHz bundled in installer; optional presets ~10–12 MB |
 | Sample rate | 48 kHz native | 16 kHz (wideband) or 48 kHz HR (fullband) |
 | Chunk latency | 10 ms | 10 ms (`t1`) or 40 ms (`seq_bt_v1`) |
 | CPU usage | Very low | Low (runs 100% locally on CPU via ONNX Runtime) |
@@ -47,15 +47,16 @@ Clean Mic automatically prefers optimized files (`*_bt_t4_qint8.onnx`, `*_bt_fp3
 - `%LOCALAPPDATA%\com.simplecleanmic.app\models\`
 - `<app-install-dir>\models\` (populated from `src-tauri/models/` at build time)
 
-You can also point directly to any `.onnx` file on disk using the **Custom fast-dpdfnet .onnx path** field in the Cleaning tab, or by setting the `CLEAN_MIC_DPDFNET_MODEL` environment variable.
+You can also point directly to any `.onnx` file on disk using the **Custom .onnx model** field (paste a path or click **Browse…**) in the Cleaning tab, or by setting the `CLEAN_MIC_DPDFNET_MODEL` environment variable before launching Clean Mic.
 
 ## How the Rust Runtime Works
 
-Implemented in [`src-tauri/src/dpdfnet.rs`](../src-tauri/src/dpdfnet.rs):
+Implemented in [`src-tauri/src/dpdfnet.rs`](../src-tauri/src/dpdfnet.rs) and [`src-tauri/src/audio.rs`](../src-tauri/src/audio.rs):
 
 - **Metadata-driven backend selection:** Inspects ONNX custom metadata at load time to choose between:
   - **`seq_bt_v1` backend** (12 inputs / 10 outputs, embedded base64 ERB filterbank, EMA normalization, dynamic or fixed chunk size `T`, exact port of `fast-dpdfnet`'s `streamer.py`).
   - **`t1` backend** (2 inputs / 2 outputs, infers `win_len`, `hop`, and sample rate dynamically from the spec tensor shape).
-- **Zero-allocation DSP:** Uses `realfft` for Vorbis-windowed causal STFT/ISTFT and a Kaiser-windowed sinc rational FIR resampler for 48 kHz ↔ 16 kHz / 8 kHz conversion (passthrough at 48 kHz).
-- **Real-time safe switching:** ONNX sessions are loaded and validated on the engine control thread—never on the `cpal` audio callback thread.
-- **Denoised VAD:** Derives speech probability from the denoised output energy against an adaptive floor so Clean Mic's voice gate, AGC, and live status indicator work seamlessly.
+- **Load-time validation & warmup:** Runs a silent dry-run pass off the audio thread when loading a model, catching mismatched tensor shapes immediately and warming up ONNX Runtime before audio starts.
+- **Off-callback DSP thread:** The WASAPI capture callback only downmixes, resamples, and pushes into a lock-free ring buffer; ONNX inference and DSP run on a dedicated `audio-dsp` worker thread with hot-swappable denoisers (no stream teardown on model switches).
+- **Zero-allocation DSP:** Uses `realfft` for Vorbis-windowed causal STFT/ISTFT and a Kaiser-windowed sinc rational FIR resampler for 48 kHz ↔ 16 kHz / 8 kHz conversion (passthrough at 48 kHz). Note that prebuilt ONNX Runtime CPU binaries require an x86-64 CPU with AVX2.
+- **Denoised VAD:** Derives speech probability from the denoised output energy against an adaptive floor so Clean Mic's voice gate, AGC, and live status indicator work seamlessly—including for quiet microphones and sustained speech.

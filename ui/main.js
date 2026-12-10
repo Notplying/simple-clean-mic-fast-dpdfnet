@@ -433,11 +433,19 @@ const DENOISERS = {
   },
 };
 
+const stripQuotes = (s) => s.trim().replace(/^(['"])(.*)\1$/, "$2").trim();
+
 let denoiser = store.get("denoiser", "rnnoise");
 if (!DENOISERS[denoiser]) denoiser = "rnnoise";
 let dpdfnetModel = store.get("dpdfnetModel", "baseline");
-let dpdfnetCustom = store.get("dpdfnetCustom", "");
+let dpdfnetCustom = stripQuotes(store.get("dpdfnetCustom", ""));
 let dpdfnetModels = [];
+let activeDenoiser = "rnnoise";
+let activeModelDesc = "RNNoise";
+let envModelPath = null;
+let useEnvOverride = false;
+let downloadingModelId = null;
+let denoiserReqId = 0;
 
 const denoiserKeys = Object.keys(DENOISERS);
 const denoiserChips = denoiserKeys.map((key, idx) => {
@@ -458,6 +466,16 @@ const denoiserChips = denoiserKeys.map((key, idx) => {
   $("denoiser-chips").appendChild(b);
   return [key, b];
 });
+
+function setDenoiserControlsDisabled(disabled) {
+  for (const [, b] of denoiserChips) b.disabled = disabled;
+  $("dpdfnet-model").disabled = disabled;
+  $("dpdfnet-custom").disabled = disabled;
+  $("dpdfnet-browse").disabled = disabled;
+  $("dpdfnet-apply").disabled = disabled;
+  if (disabled || downloadingModelId) $("dpdfnet-download").disabled = true;
+  else $("dpdfnet-download").disabled = false;
+}
 
 function renderDenoiserChips() {
   for (const [key, b] of denoiserChips) {
@@ -480,8 +498,9 @@ function selectedDpdfnetEntry() {
 }
 
 function syncDpdfnetActions() {
+  if (downloadingModelId) return;
   const entry = selectedDpdfnetEntry();
-  const hasCustom = $("dpdfnet-custom").value.trim().length > 0;
+  const hasCustom = stripQuotes($("dpdfnet-custom").value).length > 0;
   const needDownload = !hasCustom && entry && !entry.installed && entry.downloadable;
   $("dpdfnet-actions").hidden = !needDownload;
   if (needDownload) {
@@ -489,7 +508,7 @@ function syncDpdfnetActions() {
   }
 }
 
-async function refreshDpdfnetModels() {
+async function refreshDpdfnetModels({ syncCustomInput = false } = {}) {
   try {
     dpdfnetModels = await invoke("list_dpdfnet_models");
   } catch {
@@ -500,7 +519,7 @@ async function refreshDpdfnetModels() {
   for (const m of dpdfnetModels) {
     const o = document.createElement("option");
     o.value = m.id;
-    const tag = m.installed ? (m.optimized ? "fast-dpdfnet" : "ready") : `~${m.size_mb.toFixed(1)} MB`;
+    const tag = m.installed ? (m.optimized ? "optimized" : "ready") : `download ~${m.size_mb.toFixed(1)} MB`;
     o.textContent = `${m.name} [${tag}]`;
     sel.appendChild(o);
   }
@@ -510,70 +529,125 @@ async function refreshDpdfnetModels() {
     dpdfnetModel = dpdfnetModels[0].id;
     sel.value = dpdfnetModel;
   }
-  $("dpdfnet-custom").value = dpdfnetCustom;
+  if (syncCustomInput) $("dpdfnet-custom").value = dpdfnetCustom;
   syncDpdfnetActions();
 }
 
-async function applyDenoiser({ fallbackOnMissing = false } = {}) {
+async function applyDenoiser({ fallbackOnMissing = false, targetModelOverride = null } = {}) {
+  const reqId = ++denoiserReqId;
   renderDenoiserChips();
+
   if (denoiser === "rnnoise") {
+    setDenoiserControlsDisabled(true);
     try {
       await invoke("set_denoiser", { kind: "rnnoise", model: null });
+      if (reqId !== denoiserReqId) return;
+      activeDenoiser = "rnnoise";
+      activeModelDesc = "RNNoise";
+      store.set("denoiser", "rnnoise");
     } catch (e) {
+      if (reqId !== denoiserReqId) return;
       setStatus(String(e), "err");
+    } finally {
+      if (reqId === denoiserReqId && !downloadingModelId) setDenoiserControlsDisabled(false);
     }
     return;
   }
 
   syncDpdfnetActions();
-  const customPath = $("dpdfnet-custom").value.trim();
+  const rawInput = $("dpdfnet-custom").value;
+  const customPath = stripQuotes(rawInput);
+  if (customPath !== rawInput) $("dpdfnet-custom").value = customPath;
+
   const entry = selectedDpdfnetEntry();
-  if (!customPath && entry && !entry.installed) {
+  const usingEnv = useEnvOverride && !customPath && !targetModelOverride;
+
+  if (!usingEnv && !customPath && !targetModelOverride && entry && !entry.installed) {
     if (fallbackOnMissing) {
       denoiser = "rnnoise";
       store.set("denoiser", denoiser);
       renderDenoiserChips();
       await invoke("set_denoiser", { kind: "rnnoise", model: null });
+      activeDenoiser = "rnnoise";
+      activeModelDesc = "RNNoise";
       return;
     }
-    setDpdfnetStatus("Download this model (or enter a local fast-dpdfnet .onnx path) to activate it.");
+    setDpdfnetStatus(
+      `Not active yet (still using ${activeModelDesc}). Download this model or choose a local .onnx file.`,
+      true,
+    );
     return;
   }
 
-  const targetModel = customPath || entry?.id || dpdfnetModel;
+  const targetModel = usingEnv ? null : (targetModelOverride || customPath || entry?.id || dpdfnetModel);
   setDpdfnetStatus("Loading Fast-DPDFNet model…");
+  setDenoiserControlsDisabled(true);
   try {
     const res = await invoke("set_denoiser", { kind: "fast-dpdfnet", model: targetModel });
+    if (reqId !== denoiserReqId) return;
+    activeDenoiser = "fast-dpdfnet";
+    store.set("denoiser", "fast-dpdfnet");
+    if (customPath) {
+      dpdfnetCustom = customPath;
+      store.set("dpdfnetCustom", customPath);
+    }
     if (res?.model) {
-      const fmt = res.model.format === "seq_bt_v1" ? "fast-dpdfnet seq_bt_v1" : "DPDFNet T=1";
       const khz = Math.round(res.model.sample_rate / 1000);
-      setDpdfnetStatus(`Active: ${res.model.name} (${fmt} · ${khz} kHz · ${res.model.chunk_ms} ms)`);
+      const label = !customPath && !usingEnv && entry
+        ? `${entry.name} (${res.model.chunk_ms} ms)`
+        : `${res.model.name} (${khz} kHz · ${res.model.chunk_ms} ms)`;
+      activeModelDesc = label;
+      setDpdfnetStatus(`Active: ${label}`);
     } else {
+      activeModelDesc = "Fast-DPDFNet";
       setDpdfnetStatus("Active: Fast-DPDFNet");
     }
   } catch (e) {
-    setDpdfnetStatus(String(e), true);
+    if (reqId !== denoiserReqId) return;
+    setDpdfnetStatus(`${String(e)} (still using ${activeModelDesc})`, true);
     if (fallbackOnMissing) {
       denoiser = "rnnoise";
       store.set("denoiser", denoiser);
       renderDenoiserChips();
       await invoke("set_denoiser", { kind: "rnnoise", model: null });
+      activeDenoiser = "rnnoise";
+      activeModelDesc = "RNNoise";
+    }
+  } finally {
+    if (reqId === denoiserReqId && !downloadingModelId) {
+      setDenoiserControlsDisabled(false);
+      syncDpdfnetActions();
     }
   }
 }
 
 async function selectDenoiser(key) {
-  if (!DENOISERS[key]) return;
+  if (!DENOISERS[key] || downloadingModelId) return;
   denoiser = key;
-  store.set("denoiser", key);
+  renderDenoiserChips();
   if (key === "fast-dpdfnet") await refreshDpdfnetModels();
   await applyDenoiser();
 }
 
+async function applyCustomPath() {
+  if (downloadingModelId) return;
+  useEnvOverride = false;
+  const cleaned = stripQuotes($("dpdfnet-custom").value);
+  $("dpdfnet-custom").value = cleaned;
+  if (!cleaned) {
+    dpdfnetCustom = "";
+    store.set("dpdfnetCustom", "");
+  }
+  syncDpdfnetActions();
+  if (denoiser === "fast-dpdfnet") await applyDenoiser();
+}
+
 $("dpdfnet-model").addEventListener("change", async () => {
+  if (downloadingModelId) return;
+  useEnvOverride = false;
   dpdfnetModel = $("dpdfnet-model").value;
   store.set("dpdfnetModel", dpdfnetModel);
-  if (dpdfnetCustom) {
+  if (dpdfnetCustom || $("dpdfnet-custom").value) {
     dpdfnetCustom = "";
     $("dpdfnet-custom").value = "";
     store.set("dpdfnetCustom", "");
@@ -582,40 +656,73 @@ $("dpdfnet-model").addEventListener("change", async () => {
   if (denoiser === "fast-dpdfnet") await applyDenoiser();
 });
 
-$("dpdfnet-apply").addEventListener("click", async () => {
-  dpdfnetCustom = $("dpdfnet-custom").value.trim();
-  store.set("dpdfnetCustom", dpdfnetCustom);
-  syncDpdfnetActions();
-  if (denoiser === "fast-dpdfnet") await applyDenoiser();
+$("dpdfnet-custom").addEventListener("input", () => syncDpdfnetActions());
+$("dpdfnet-custom").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    applyCustomPath();
+  }
+});
+
+$("dpdfnet-apply").addEventListener("click", () => applyCustomPath());
+
+$("dpdfnet-browse").addEventListener("click", async () => {
+  if (downloadingModelId) return;
+  try {
+    const picked = await invoke("browse_dpdfnet_model");
+    if (!picked) return;
+    $("dpdfnet-custom").value = picked;
+    await applyCustomPath();
+  } catch (e) {
+    setDpdfnetStatus(String(e), true);
+  }
 });
 
 $("dpdfnet-download").addEventListener("click", async () => {
   const entry = selectedDpdfnetEntry();
-  if (!entry) return;
+  if (!entry || downloadingModelId) return;
+  const targetId = entry.id;
+  downloadingModelId = targetId;
   const btn = $("dpdfnet-download");
   const prog = $("dpdfnet-progress");
-  btn.disabled = true;
+  setDenoiserControlsDisabled(true);
   btn.textContent = "Downloading…";
   prog.hidden = false;
   prog.value = 0;
   setDpdfnetStatus(`Downloading ${entry.name}…`);
+  let succeeded = false;
   try {
-    await invoke("download_dpdfnet_model", { modelId: entry.id });
+    await invoke("download_dpdfnet_model", { modelId: targetId });
+    succeeded = true;
+    useEnvOverride = false;
+    dpdfnetModel = targetId;
+    store.set("dpdfnetModel", targetId);
+    dpdfnetCustom = "";
+    $("dpdfnet-custom").value = "";
+    store.set("dpdfnetCustom", "");
     await refreshDpdfnetModels();
-    await applyDenoiser();
+    $("dpdfnet-model").value = targetId;
   } catch (e) {
     setDpdfnetStatus(String(e), true);
   } finally {
-    btn.disabled = false;
+    downloadingModelId = null;
     prog.hidden = true;
+    prog.value = 0;
+    setDenoiserControlsDisabled(false);
     syncDpdfnetActions();
+  }
+  if (succeeded && denoiser === "fast-dpdfnet") {
+    await applyDenoiser({ targetModelOverride: targetId });
   }
 });
 
 listen("dpdfnet-download", ({ payload }) => {
+  if (!downloadingModelId || payload.model_id !== downloadingModelId) return;
   const prog = $("dpdfnet-progress");
   if (payload.total && payload.total > 0) {
     prog.value = Math.min(100, Math.round((payload.downloaded / payload.total) * 100));
+  } else {
+    prog.removeAttribute("value");
   }
 });
 
@@ -891,7 +998,9 @@ $("cable-btn").addEventListener("click", async () => {
   } catch {}
 
   await refreshDevices();
-  await refreshDpdfnetModels();
+  envModelPath = await invoke("get_env_dpdfnet_model").catch(() => null);
+  if (envModelPath && !dpdfnetCustom) useEnvOverride = true;
+  await refreshDpdfnetModels({ syncCustomInput: true });
   setEnabled(enabled);
   setMonitor(false, false);
   await sendStrength(store.get("strength", 70));

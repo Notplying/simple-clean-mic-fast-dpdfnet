@@ -34,8 +34,18 @@ fn list_devices() -> Devices {
 }
 
 #[tauri::command]
-fn start(engine: State<Engine>, input: String, output: String, monitor: Option<String>) -> Result<(), String> {
-    engine.start(input, output, monitor)
+async fn start(
+    app: AppHandle,
+    input: String,
+    output: String,
+    monitor: Option<String>,
+) -> Result<(), String> {
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.state::<Engine>().start(input, output, monitor)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -96,6 +106,48 @@ fn model_search_dirs(app: &AppHandle) -> Vec<PathBuf> {
 #[tauri::command]
 fn list_dpdfnet_models(app: AppHandle) -> Vec<dpdfnet::AvailableModel> {
     dpdfnet::discover_models(&model_search_dirs(&app))
+}
+
+#[tauri::command]
+fn get_env_dpdfnet_model() -> Option<String> {
+    dpdfnet::env_model_override().map(|p| p.display().to_string())
+}
+
+#[tauri::command]
+async fn browse_dpdfnet_model(app: AppHandle) -> Result<Option<String>, String> {
+    let initial_dir = model_search_dirs(&app)
+        .into_iter()
+        .find(|d| d.is_dir())
+        .map(|d| d.display().to_string().replace('\'', "''"))
+        .unwrap_or_default();
+
+    let script = format!(
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
+         Add-Type -AssemblyName System.Windows.Forms; \
+         $d = New-Object System.Windows.Forms.OpenFileDialog; \
+         $d.Title = 'Select a Fast-DPDFNet ONNX model'; \
+         $d.Filter = 'ONNX models (*.onnx)|*.onnx|All files (*.*)|*.*'; \
+         if ('{initial_dir}' -ne '' -and (Test-Path -LiteralPath '{initial_dir}')) {{ $d.InitialDirectory = '{initial_dir}' }}; \
+         if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ [Console]::Out.Write($d.FileName) }}"
+    );
+
+    let output = tauri::async_runtime::spawn_blocking(move || {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", &script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+
+    if !output.status.success() {
+        return Err("Could not open file picker.".into());
+    }
+    let picked = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    Ok((!picked.is_empty()).then_some(picked))
 }
 
 #[tauri::command]
@@ -330,6 +382,8 @@ fn main() {
             set_echo,
             set_eq,
             list_dpdfnet_models,
+            get_env_dpdfnet_model,
+            browse_dpdfnet_model,
             set_denoiser,
             download_dpdfnet_model,
             get_autostart,

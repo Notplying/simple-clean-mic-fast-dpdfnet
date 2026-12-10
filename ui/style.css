@@ -173,6 +173,7 @@ h2 { margin: 0 0 10px; font-size: 13px; font-weight: 600; color: var(--muted); }
 }
 .chip:hover { border-color: var(--fill-hi); }
 .chip[aria-checked="true"] { border-color: var(--accent); color: var(--accent); background: rgba(34, 228, 228, 0.08); }
+.chip:disabled { opacity: .6; cursor: default; }
 
 /* ---------- bar sliders */
 .bars { display: flex; flex-direction: column; gap: 8px; }
@@ -270,7 +271,7 @@ select, .text-input {
 .text-input { background: var(--bg); font-size: 12.5px; }
 .dpdfnet-box {
   margin-top: 12px;
-  padding: 14px;
+  padding: 12px;
   border-radius: var(--radius);
   background: var(--surface);
   display: flex;
@@ -279,6 +280,8 @@ select, .text-input {
 }
 .dpdfnet-box[hidden] { display: none; }
 .dpdfnet-box .desc { margin-top: 0; }
+.field-group { display: flex; flex-direction: column; gap: 6px; }
+#dpdfnet-status { user-select: text; cursor: text; }
 .dpdfnet-row { display: flex; align-items: center; gap: 8px; }
 .dpdfnet-row[hidden] { display: none; }
 .dpdfnet-row .text-input { flex: 1; min-width: 0; }

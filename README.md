@@ -156,11 +156,10 @@ That's exactly what it's for: AI noise suppression, echo removal and automatic v
 subscription and no special hardware.
 
 **Does it add delay to my voice?**
-Very little. Audio is processed in 10 ms frames with a small (~30 ms) output buffer, which you
-won't notice in calls or games.
+Very little. With **RNNoise** or **Fast-DPDFNet 48 kHz HR (`t1`)**, audio is processed in 10 ms frames with a small (~30 ms) output buffer. The bundled **Fast-DPDFNet Baseline (`seq_bt_v1`)** uses 40 ms chunks (~70–80 ms total) for lower CPU usage.
 
 **Should I use RNNoise or Fast-DPDFNet?**
-RNNoise is built in, instant, and uses almost no CPU—great for fans, keyboards, and steady room noise. Switch to **Fast-DPDFNet** in the Cleaning tab if you also want to remove competing background voices, street traffic, or horns. See [docs/fast-dpdfnet.md](docs/fast-dpdfnet.md) for model presets and `QInt8` optimization instructions.
+RNNoise is built in, instant, and uses almost no CPU—great for fans, keyboards, and steady room noise. Switch to **Fast-DPDFNet** in the Cleaning tab if you also want to remove competing background voices, street traffic, or horns (note: ONNX Runtime CPU builds require an x86-64 CPU with AVX2). See [docs/fast-dpdfnet.md](docs/fast-dpdfnet.md) for model presets and `QInt8` optimization instructions.
 
 **Does it record or upload my voice?**
 No. Everything is processed in memory on your PC. Nothing is saved or sent anywhere.
@@ -190,8 +189,8 @@ Windows only for now. The audio engine is cross-platform Rust, so ports are welc
 ## How it works
 
 ```
-mic ─► high-pass ─► AI denoise ───────────► echo removal ─► voice gate ─► auto volume ─► EQ ─► compressor ─► limiter ─► VB-CABLE
-                    (RNNoise / Fast-DPDFNet)  (AEC3)                                                                   └─► headphones (optional)
+mic ─► echo removal ─► high-pass ─► AI denoise ───────────► voice gate ─► auto volume ─► EQ ─► compressor ─► limiter ─► VB-CABLE
+          (AEC3)                    (RNNoise / Fast-DPDFNet)                                                         └─► headphones (optional)
 ```
 
 Audio is processed at 48 kHz in 10 ms frames on a dedicated real-time thread. The UI only sends
@@ -207,9 +206,9 @@ Built with [Tauri 2](https://tauri.app) (Rust + a plain HTML/JS interface),
 
 Contributions are very welcome, from bug reports and translations to DSP work. Good places to start:
 
-- Issues labeled [**good first issue**](https://github.com/AmirPhenomenal/simple-clean-mic/labels/good%20first%20issue)
-  or [**help wanted**](https://github.com/AmirPhenomenal/simple-clean-mic/labels/help%20wanted).
-- Ideas and questions in [Discussions](https://github.com/AmirPhenomenal/simple-clean-mic/discussions).
+- Issues labeled [**good first issue**](https://github.com/Notplying/simple-clean-mic-fast-dpdfnet/labels/good%20first%20issue)
+  or [**help wanted**](https://github.com/Notplying/simple-clean-mic-fast-dpdfnet/labels/help%20wanted).
+- Ideas and questions in [Discussions](https://github.com/Notplying/simple-clean-mic-fast-dpdfnet/discussions).
 - Read [CONTRIBUTING.md](CONTRIBUTING.md) for setup and guidelines.
 - See what's planned in the [roadmap](ROADMAP.md): VST/CLAP plugins, recording with timed
   transcripts, and a live transcript to text.
@@ -231,7 +230,8 @@ cd src-tauri; cargo test --release   # DSP and echo-removal tests
 ```
 
 The first `dev`/`build` downloads the VB-CABLE driver pack into `src-tauri/vbcable/`
-(checksum-verified, not committed).
+(checksum-verified, not committed). Local `npm run build` does not auto-bundle ONNX models unless
+you run `npm run prepare:dpdfnet` first (GitHub Release CI runs it automatically).
 
 ### Project layout
 
@@ -252,8 +252,8 @@ npm run release patch   # or minor / major / 1.2.3
 git push --follow-tags
 ```
 
-GitHub Actions runs the tests, builds and signs the installer, and creates a **draft** release
-with `latest.json` for the auto-updater. Publish it to ship the update. The workflow needs the
+GitHub Actions runs the tests, builds and signs the installer, and publishes the release
+with `latest.json` for the auto-updater. The workflow needs the
 `TAURI_SIGNING_PRIVATE_KEY` repo secret (contents of `~/.tauri/clean-mic.key`); its public key is
 in `src-tauri/tauri.conf.json`. Keep the private key backed up: without it, installed copies can't
 verify updates.
